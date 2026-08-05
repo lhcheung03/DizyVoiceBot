@@ -26,6 +26,9 @@ import type { Session } from "../session/types.js";
 import type { SessionStore } from "../session/store.js";
 import type { RecallPreamble } from "../session/recall.js";
 import type { JournalDate, JournalReader } from "../journal/index.js";
+import type { SurfacingReader } from "../surfacing/index.js";
+import { pickOneToSurface } from "../surfacing/index.js";
+import { formatSurfacingNote } from "../surfacing/index.js";
 import {
   VoiceConversionError,
   VoiceInputError,
@@ -71,6 +74,8 @@ export interface VoiceRouteDeps {
   recall?: (sessionId: string) => RecallPreamble | undefined;
   /** Story #21: vault journal reader (read-only). */
   journal?: JournalReader;
+  /** Story #22: unprompted surfacing of upcoming commitments. */
+  surface?: SurfacingReader;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +206,7 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
     const sessionId = hadHeader ? headerSessionId : randomUUID();
     const stored = sessions?.get(sessionId);
     const session: Session =
-      stored ?? { id: sessionId, messages: [], createdAt: now(), lastActivityAt: now() };
+      stored ?? { id: sessionId, messages: [], createdAt: now(), lastActivityAt: now(), surfacedTitles: [] };
 
     try {
       // ---- input acquisition -------------------------------------------------
@@ -268,6 +273,22 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
         return res.status(500).json({ success: false, error: `Hermes failed: ${detail}` });
       }
       const hermesMs = performance.now() - hermesStartedAt;
+
+      // ---- surfacing (story #22) ------------------------------------------------
+      // After Hermes returns (and after recall/journal already folded into the
+      // prompt), prepend a one-line "by the way" reminder if an upcoming
+      // commitment has not been surfaced this session yet.
+      if (deps.surface) {
+        const surfaceNow = new Date(now());
+        const all = (await deps.surface.upcoming(surfaceNow)) ?? [];
+        const pick = pickOneToSurface(all, surfaceNow);
+        if (pick && !session.surfacedTitles?.includes(pick.title)) {
+          const note = formatSurfacingNote(pick, surfaceNow);
+          responseText = `${note}\n\n${responseText}`;
+          session.surfacedTitles = [...(session.surfacedTitles ?? []), pick.title];
+          sessions?.set(sessionId, session);
+        }
+      }
 
       // ---- TTS ------------------------------------------------------------------
       const ttsStartedAt = performance.now();
