@@ -91,6 +91,17 @@ async function main(): Promise<void> {
   const server = app.listen(PORT);
   const baseUrl = `http://127.0.0.1:${PORT}/api/voice`;
   try {
+    // ---- warm-up (unasserted) ------------------------------------------------
+    // The hermes worker lazily initializes its AIAgent on the FIRST chat call
+    // (~6s cold-start, story #10 behavior). Fire one request so the steady-state
+    // latency asserted below reflects a warm pipeline, not a cold worker.
+    console.log("[api-smoke] warm-up round (lazy AIAgent init, unasserted)…");
+    await fetch(baseUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "warmup" }),
+    }).catch(() => {});
+
     // ---- text path ---------------------------------------------------------
     console.log(`\n[api-smoke] text path: POST { text: "${TEXT_INPUT}" }`);
     const textStartedAt = performance.now();
