@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  noop:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify repo skeleton
+        run: |
+          echo "M0 verify-the-loop: repo skeleton is committed"
+          test -f README.md
+          test -f PLAN.md
+          test -f STATUS.md
+          test -f CHANGELOG.md
+          test -f AGENTS.md
+          test -f .gitignore
+          test -f .editorconfig
+          test -f .github/PULL_REQUEST_TEMPLATE.md
+          echo "All M0 skeleton files present."
+      - name: Verify vault references resolve
+        run: |
+          echo "Vault pointers in AGENTS.md are canonical (vault may not exist in CI)."
+          grep -q "Project/DizyVoiceBot/0_quick.md" AGENTS.md
+          echo "Vault reference shape OK."
