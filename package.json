@@ -1,0 +1,24 @@
+{
+  "name": "dizyvoicebot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DizyVoiceBot — voice chat interface for Hermes Agent",
+  "scripts": {
+    "test": "vitest run",
+    "test:stt": "vitest run tests/services/stt",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "smoke:stt": "tsx apps/server/scripts/stt-smoke.ts"
+  },
+  "dependencies": {
+    "@deepgram/sdk": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.14",
+    "tsx": "^4.16.2",
+    "typescript": "^5.5.4",
+    "vitest": "^2.1.9"
+  }
+}
