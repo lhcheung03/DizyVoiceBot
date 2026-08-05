@@ -28,6 +28,32 @@
 - `main` branch — untouched
 - Express was added as a new shared runtime dependency (first story to need it; story #11 `/api/voice` also needs it)
 
+## Story #15 — coder — 2026-08-05T13:10Z
+
+**Done:** Hermes integration tests filling the gap left by story #10 (implementation shipped on `m1/hermes` without tests). Hermes implementation files copied verbatim from `DizyVoiceBot-hermes` worktree (byte-identical to commit `51210e4`/`62aba0e` — verified with `diff`), then a mocked-worker integration suite written against them. Committed on `m1/bugfix-15`.
+
+**Files touched:**
+- `apps/server/src/hermes/{worker.py,manager.ts,fallback.ts,types.ts,index.ts}` — copied from `~/Projects/DizyVoiceBot-hermes/apps/server/src/hermes/` (NO redesign)
+- `apps/server/scripts/hermes-smoke.ts` — copied from source branch (runs via `npm run hermes:smoke`)
+- `tests/hermes/manager.test.ts` — 9 integration tests (mocked worker) + 1 optional real-worker e2e test
+- `tests/hermes/fixtures/mock_worker.py` — deterministic fake worker (pure-stdlib Python, JSON-RPC over stdin/stdout, `READY` on stderr, env knobs `MOCK_*_DELAY_MS`)
+- `package.json` — added `hermes:smoke` + `test:hermes` scripts (matches TTS/STT convention)
+
+**Acceptance evidence:**
+- `npm test` (full suite incl. hermes): **37 passed, 3 skipped** (TTF 7.7s). Hermes file alone: **9 passed, 1 skipped** (real-worker test skipped by default). Stable across 3+ consecutive runs.
+- Mocked-worker coverage: spawn <5s, ready within 5s honoring 3s startup delay + READY on stderr, ping/predictable echo responses, warm chat round-trip <2s (second call), mid-flight crash → subprocess fallback, chat-while-crashed → fallback, restart recovery (new PID + chat succeeds), per-request timeout enforcement (fast 150ms override + asserts `DEFAULT_REQUEST_TIMEOUT_MS === 30_000`), and cross-test manager isolation.
+- Real-worker e2e (`HERMES_E2E=1`, venv present): **10/10 passed**. Measured `spawn=3015ms`, `warmChat=37271ms`.
+- CI-safe: all default tests use the mock worker (`/usr/bin/python3` + stdlib only, no Hermes venv needed). Stderr handling follows the pipe-deadlock pitfall (mock worker writes READY via stderr, protocol only on stdout; tests use real line-delimited transport — no raw `on('data')` framing).
+
+**Reviewer verdict:** PENDING
+
+**Open issues:**
+1. **Typecheck is red repo-wide and pre-existing.** Baseline at HEAD already fails `npm run typecheck` with 5 `allowImportingTsExtensions` errors (story #9 TTS files, out of scope). The copied hermes files add ~10 more (`manager.ts` generic/`unknown` typing, `hermes-smoke.ts` protected-member access) — these errors ALSO exist on the source `m1/hermes` branch (its own typecheck reports 6+ manager.ts errors), i.e. carried over from story #10, not introduced by these tests. Per "DO NOT redesign worker.py/manager.ts", the implementation was left byte-identical to source. `tests/hermes/manager.test.ts` itself adds **zero** new type errors. Current CI gate (`ci.yml`) does not run typecheck, so this is non-blocking today — recommend a follow-up to align tsconfig/typing when hermes merges.
+2. **D7.4 latency question: NOT closed.** Real-worker warm chat measured **37.3s** (`warmChat=37271ms`), far above the 2s budget. Latency is LLM-inference-dominated, not transport (matches hermes-hud historical 8–10s, worse in this session). Recommend leaving D7.4 open.
+3. **Manager's default 30s per-request timeout kills slow real LLM chats** — first `HERMES_E2E=1` run timed out because a real chat exceeded 30s and the manager rejected it. The e2e test now passes `requestTimeoutMs: 120_000` (test-only config). Consider raising the production default or making it configurable per-call if real users hit 30s+ chats.
+
+**Boundary check:** `src/services/stt/**`, `src/services/tts/**`, `src/api/**`, `main` branch — all untouched. `manager.ts`/`worker.py` not redesigned. `.opencode/refs/**` not staged. `opencode.json` local permission changes left unstaged (tooling only). No secrets committed.
+
 ## Story #9 — coder — 2026-08-05T09:54Z
 
 **Done:** TTS service module (Deepgram Aura-2 Thalia EN) — provider-abstracted interface at `src/services/tts/index.ts`, Deepgram implementation via raw `fetch()` against REST endpoint, typed errors, cost instrumentation, smoke test command.
