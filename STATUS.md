@@ -2,25 +2,27 @@
 
 > Public 1-screen status. The vault's `Project/DizyVoiceBot/Status.md` is the detailed private mirror.
 
-**Version:** v0.0.0-dev (M0 in progress)
-**Last updated:** 2026-08-05
+**Version:** v0.0.0 (M0 closed 2026-08-05; M1 in progress)
 
 ## What's running
 
-- Nothing yet. M0 = scaffold + verify-the-loop only.
+- Nothing yet. M1 = voice pipeline core (in progress).
 
 ## What's next
 
-- **M0 — Scaffold + verify-the-loop** (in progress, this milestone)
-  - Repo skeleton ✅ (this file)
-  - GitHub Projects board (next)
-  - CI green on a no-op
-  - Build, run, test, ship a no-op end-to-end
-  - Tag `v0.0.0`
+- **M1 — Voice pipeline core** (in progress, this milestone)
+  - Refinement session → Ready stories (STT service, TTS service, Hermes integration, `/api/voice` endpoint, multi-turn state, `/health`, tests)
+  - See `Project/DizyVoiceBot/Roadmap.md` and issue #2
 
 ## Recent milestones
 
-(none yet)
+- **M0 — Scaffold + verify-the-loop** ✅ closed 2026-08-05, v0.0.0 tagged
+  - Repo skeleton (README, PLAN, STATUS, CHANGELOG, AGENTS, LICENSE, .gitignore, .editorconfig)
+  - CI workflow at `.github/workflows/ci.yml`
+  - GitHub Projects board (lanes Backlog / Ready / In Progress / Review / Done)
+  - 7 labels + 6 milestones + 6 epic issues
+  - Opencode subagent definitions (coder/designer/reviewer) — smoke tested
+  - v0.0.0 tagged
 
 ## Open questions
 
