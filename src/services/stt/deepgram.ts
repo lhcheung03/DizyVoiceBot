@@ -305,7 +305,6 @@ export class DeepgramSttService implements SttService {
     if (opts.language) params.set('language', opts.language);
 
     const wsUrl = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
-    const authHeader = `Token ${this.apiKey}`;
     const ws = this.wsFactory(wsUrl);
     let timedOut = false;
 
