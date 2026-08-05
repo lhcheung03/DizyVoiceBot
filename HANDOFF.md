@@ -216,3 +216,36 @@
 - SCOPE-NOTE: issue body suggested `hermes.journalSummary(...)` worker tool call; brief (and this impl) instead reads journal file inline + folds into prompt. Why: per-call tool dispatch would re-spawn worker = +1s+ latency, blows the 2.5s budget. Inline file-read is <5ms. Wave C (#22) can build on this without worker contract changes.
 
 **Boundary check:** Untouched — apps/server/src/hermes/**, apps/server/src/session/**, services/**, docs/reviews/**, .opencode/**, .github/**.
+
+## m2-22 — coder (opencode build, deepseek-v4-pro) — 2026-08-05T22:46Z
+
+**Done:** Story #22 (unprompted surfacing of upcoming commitments) implemented end-to-end; +33 net tests (170/3/173 total green).
+
+**Branch:** m2/22-unprompted-surfacing
+**Commit:** d1d62de (orchestrator-committed per D7.3 — agent exited before committing)
+
+**Files touched:**
+- ADD apps/server/src/surfacing/{types.ts,parser.ts,reader.ts,surface.ts,prompt.ts,index.ts} (6 files)
+- ADD tests/surfacing/{parser.test.ts,surface.test.ts,prompt.test.ts} (3 files)
+- ADD tests/surfacing/fixtures/realistic-commitments.md (realistic-format fixture)
+- ADD tests/api/voice-surfacing.test.ts
+- EDIT apps/server/src/routes/voice.ts (deps.surface? seam + surfacedTitles persistence)
+- EDIT apps/server/src/session/types.ts (additive surfacedTitles?: string[])
+- EDIT apps/server/scripts/api-smoke.ts (instantiate createVaultCommitmentsReader)
+
+**Acceptance evidence:**
+- vitest run full: 15 test files, 170 passed | 3 skipped (173 total) — Wave B was 137/3/140 (+33)
+- typecheck: 10 pre-existing errors (manager.ts + scripts); unchanged from main
+- 0 new top-level deps
+
+**Reviewer verdict:** PENDING (PR open after HANDOFF)
+
+**Open issues:**
+- **Non-blocking:** Parser console.warn for invalid dates spams inside fixture tests. De-dupe fix belongs in M5 reliability. Real-file parsing of vault commitments.md is deferred to Wave D (#23) gate.
+- **COMMIT note:** D7.3 orchestrator-commit pattern applied.
+
+**Architectural decisions:**
+- Rejected `hermes.surface(...)` worker method (per-call tool dispatch = +1s+ latency, breaks 2.5s budget). Inline file-read in voice route + fold into reply string. Same shape as Waves A + B.
+- Parser handles real-file format variance including the HKID reminder format (- summary line outside blocks).
+
+**Boundary check:** Untouched — apps/server/src/hermes/**, services/**, journal/**, session/{sqlite-store,in-memory,recall,store}.ts (other than types.ts additive change), docs/reviews/**, .opencode/** (excluding tasks/), .github/**.
