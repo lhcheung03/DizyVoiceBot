@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tts:smoke": "tsx apps/server/scripts/tts-smoke.ts"
+    "tts:smoke": "tsx apps/server/scripts/tts-smoke.ts",
+    "stt:smoke": "tsx apps/server/scripts/stt-smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
