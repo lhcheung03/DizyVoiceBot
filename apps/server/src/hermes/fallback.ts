@@ -20,6 +20,10 @@ export function createHermesFallback(
     new Promise<string>((resolve, reject) => {
       const child = spawn(command, ["chat", "-q", message, "-Q"], {
         stdio: ["ignore", "pipe", "pipe"],
+        // hermes chat is a Python CLI; with a pipe stdout it block-buffers its
+        // reply and it never reaches us (30s timeout, empty response). Force
+        // line-buffering so the reply is delivered as soon as it is written.
+        env: { ...process.env, PYTHONUNBUFFERED: "1" },
       });
       let stdout = "";
       let stderr = "";
