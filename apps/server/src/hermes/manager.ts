@@ -182,7 +182,16 @@ export class HermesManager {
   async chat(message: string, params: ChatParams = {}): Promise<string> {
     if (this.ready) {
       try {
-        return await this.request({ method: "chat", params: { message, ...params } });
+        const result = await this.request({ method: "chat", params: { message, ...params } });
+        // Degraded path: the worker's JSON-RPC response can resolve as
+        // null/empty (e.g. proxy 400 → result:null with no error envelope).
+        // That resolves successfully — no exception — so fall through to the
+        // CLI fallback rather than returning blank text that the secretary
+        // layer would fold a surfacing note onto.
+        if (result !== null && result !== undefined && result !== "") {
+          return String(result);
+        }
+        this.logger.error(`[hermes] worker returned empty result; falling back`);
       } catch (error) {
         this.logger.error(`[hermes] worker chat failed (${String(error)}); falling back`);
       }

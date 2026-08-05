@@ -249,3 +249,27 @@
 - Parser handles real-file format variance including the HKID reminder format (- summary line outside blocks).
 
 **Boundary check:** Untouched — apps/server/src/hermes/**, services/**, journal/**, session/{sqlite-store,in-memory,recall,store}.ts (other than types.ts additive change), docs/reviews/**, .opencode/** (excluding tasks/), .github/**.
+
+## m2-24 — coder (opencode, deepseek-v4-flash) — 2026-08-06
+
+**Done:** M2 STOP 3 fixes implemented (issue #28). Two surgical changes plus a new regression suite:
+1. `fallback.ts` — spawned `hermes chat` (Python CLI) now runs with `env: { ...process.env, PYTHONUNBUFFERED: "1" }`, forcing line-buffered stdout over the pipe so the reply reaches Node instead of sitting in Python's block buffer (30s timeout + empty response before).
+2. `manager.ts` `chat()` — guards against worker responses that resolve `null`/`undefined`/`""` (JSON-RPC `result:null` resolves successfully, no exception, so the old catch-block never fired). Now logs "worker returned empty result; falling back" and routes through the CLI fallback so the voice bot always gets real text. worker.py (Bug 3) untouched, out of scope.
+
+**Branch:** m2/24-stop3-fixes
+**Commit:** (orchestrator-committed per D7.3 — agent exits before committing)
+
+**Files touched:**
+- EDIT apps/server/src/hermes/fallback.ts (spawn options: env PYTHONUNBUFFERED=1)
+- EDIT apps/server/src/hermes/manager.ts (chat() empty-result guard, ~5 lines)
+- ADD tests/regression/m2-stop3-fixes.test.ts (7 tests: fallback env via mocked node:child_process spawn; manager request→null/""/undefined→fallback, non-empty→no fallback, reject→fallback)
+
+**Acceptance evidence:**
+- npm test full: **17 test files, 184 passed | 3 skipped (187 total)**; baseline was 177/3/180 → **+7 net, 0 regressions**
+- Tests were 3/3 stable on repeat run
+- typecheck: **11 pre-existing errors, identical error sites to baseline** (verified via git-stash diff; only line numbers shifted) — **0 new typecheck errors**
+- 0 new top-level deps; package.json untouched
+
+**Reviewer verdict:** PENDING (PR open after HANDOFF) → expected verdict doc: docs/reviews/pr29-stop3-fixes.md
+
+**Open issues:** None beyond the carried M5 typecheck debt (manager.ts + scripts, pre-existing per D8.9). Bug 3 (worker model-prefix drift, worker.py) remains filed separately per research doc — fallback path now makes the voice bot answer even while the worker 400s.
