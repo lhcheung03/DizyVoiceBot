@@ -44,6 +44,7 @@ export interface SttSocketLike {
   waitForOpen(): Promise<unknown>;
   sendMedia(message: ArrayBuffer | ArrayBufferView | Blob): void;
   sendFinalize(message: { type: 'Finalize' }): void;
+  sendKeepAlive(message: { type: 'KeepAlive' }): void;
   sendCloseStream(message: { type: 'CloseStream' }): void;
   close(): void;
 }
@@ -72,6 +73,8 @@ export interface DeepgramSttServiceOptions {
   apiKey?: string;
   /** Test seam — inject a preconfigured client. */
   client?: DeepgramClientLike;
+  /** Test seam — inject a WebSocket factory (defaults to global WebSocket). */
+  wsFactory?: (url: string) => WebSocket;
   /** Default request timeout in ms. */
   timeoutMs?: number;
   logger?: Logger;
@@ -147,6 +150,8 @@ export class DeepgramSttService implements SttService {
   private readonly client: DeepgramClientLike;
   private readonly logger: Logger;
   private readonly defaultTimeoutMs: number;
+  private readonly apiKey: string;
+  private readonly wsFactory: (url: string) => WebSocket;
 
   constructor(opts: DeepgramSttServiceOptions = {}) {
     const apiKey = opts.apiKey ?? process.env.DEEPGRAM_API_KEY;
@@ -159,6 +164,11 @@ export class DeepgramSttService implements SttService {
     }
     this.client = (opts.client ??
       new DeepgramClient({ apiKey })) as unknown as DeepgramClientLike;
+    this.apiKey = apiKey;
+    this.wsFactory =
+      opts.wsFactory ??
+      ((url: string) =>
+        new WebSocket(url, { headers: { Authorization: `Token ${this.apiKey}` } }));
     this.logger = opts.logger ?? consoleLogger;
     this.defaultTimeoutMs = opts.timeoutMs ?? STT_DEFAULT_TIMEOUT_MS;
   }
@@ -267,6 +277,13 @@ export class DeepgramSttService implements SttService {
    * One-shot transcription over the streaming socket. Resolves on the first
    * final result (is_final/speech_final/from_finalize) or when the socket
    * closes with accumulated finals. Rejects on timeout / auth / network error.
+   *
+   * Uses the raw WebSocket (Node 22 global) instead of the SDK's
+   * `listen.v1.connect` — the SDK's ReconnectingWebSocket never opens in this
+   * environment (readyState stays CLOSED, waitForOpen never resolves), while
+   * raw WS works reliably. Protocol is identical: send audio chunks, then
+   * CloseStream (NOT Finalize — that's only for mid-stream VAD), read the
+   * final Results, close clean.
    */
   private async transcribeBuffer(
     payload: AudioPayload,
@@ -277,34 +294,53 @@ export class DeepgramSttService implements SttService {
       encoding: 'linear16' | 'flac';
     },
   ): Promise<FinalResult> {
-    const socket = await this.client.listen.v1.connect({
+    const params = new URLSearchParams({
       model: STT_MODEL,
-      language: opts.language,
-      interim_results: opts.interim,
       encoding: opts.encoding,
-      sample_rate: STT_SAMPLE_RATE,
-      smart_format: true,
-      punctuate: true,
+      sample_rate: String(STT_SAMPLE_RATE),
+      smart_format: 'true',
+      punctuate: 'true',
+      interim_results: opts.interim ? 'true' : 'false',
     });
+    if (opts.language) params.set('language', opts.language);
+
+    const wsUrl = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
+    const ws = this.wsFactory(wsUrl);
     let timedOut = false;
 
     const result = new Promise<FinalResult>((resolve, reject) => {
       const finals: string[] = [];
       let settled = false;
+      let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
+      const clearKeepAlive = () => {
+        if (keepAliveTimer) {
+          clearInterval(keepAliveTimer);
+          keepAliveTimer = null;
+        }
+      };
 
       const settleResolve = (final: FinalResult) => {
         if (settled) return;
         settled = true;
+        clearKeepAlive();
         resolve(final);
       };
       const settleReject = (error: unknown) => {
         if (settled) return;
         settled = true;
+        clearKeepAlive();
         reject(error instanceof Error ? error : new SttNetworkError(String(error)));
       };
 
-      socket.on('message', (msg: unknown) => {
+      ws.addEventListener('message', (ev) => {
         if (settled) return;
+        let msg: unknown;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
         if (isResultsMessage(msg)) {
           const alt = msg.channel?.alternatives?.[0];
           const text = alt?.transcript ?? '';
@@ -320,33 +356,56 @@ export class DeepgramSttService implements SttService {
           settleReject(mapDeepgramError(msg));
         }
       });
-      socket.on('error', (err: unknown) => settleReject(mapDeepgramError(err)));
-      socket.on('close', () => {
+      ws.addEventListener('error', () => {
+        settleReject(new SttNetworkError('Deepgram WebSocket connection error'));
+      });
+      ws.addEventListener('close', (ev) => {
         if (settled) return;
         if (timedOut) {
           settleReject(new TimeoutError(`STT timed out after ${opts.timeoutMs}ms`));
         } else if (finals.length > 0) {
           settleResolve({ text: finals.join(' '), confidence: 0, duration: 0 });
+        } else if (ev.code === 1008) {
+          settleReject(new AuthError('Deepgram auth failed (invalid API key)'));
         } else {
           settleReject(
-            new SttNetworkError('STT connection closed before a transcript was produced'),
+            new SttNetworkError(`STT connection closed before a transcript was produced (code=${ev.code})`),
           );
         }
       });
 
-      // Kick off the send phase; waitForOpen failures (e.g. 401) surface here.
-      (async () => {
-        await socket.waitForOpen();
+      ws.addEventListener('open', () => {
+        // send audio in chunks
         for (const chunk of chunkBuffer(payload.body)) {
-          socket.sendMedia(chunk);
+          ws.send(chunk);
         }
-        socket.sendFinalize({ type: 'Finalize' });
-      })().catch((err: unknown) => settleReject(mapDeepgramError(err)));
+
+        // For one-shot transcription, CloseStream (NOT Finalize) is the correct
+        // end-of-stream signal. Deepgram's team: "Try using CloseStream instead
+        // of Finalize to close your audio stream, you'll get back a confirmation
+        // message every time you do this. Finalize is only for mid-stream
+        // finalization." CloseStream forces the server to process remaining
+        // audio, return the final results, then close the socket.
+        // See https://developers.deepgram.com/docs/close-stream
+        ws.send(JSON.stringify({ type: 'CloseStream' }));
+
+        // Belt-and-suspenders: keep the socket alive in case the server's
+        // close confirmation is slow (NET-0001 idle timeout is ~10s without
+        // any frame). Cleared on settle. See
+        // https://developers.deepgram.com/docs/audio-keep-alive
+        keepAliveTimer = setInterval(() => {
+          try {
+            ws.send(JSON.stringify({ type: 'KeepAlive' }));
+          } catch {
+            // socket already closed — interval cleared on settle
+          }
+        }, 3_000);
+      });
     });
 
     return await this.withTimeout(result, opts.timeoutMs, () => {
       timedOut = true;
-      socket.close();
+      ws.close();
     });
   }
 

@@ -133,3 +133,13 @@
 
 ---
 
+## fix/16-stt-test-repair — 2026-08-05
+
+- Coder: opencode (designer pin)
+- Branch: fix/16-stt-test-repair
+- Issue: #16
+- Files touched:
+  - `tests/services/stt/deepgram.test.ts` — rewired 5 one-shot `transcribe()` tests from the SDK `client.listen.v1.connect` seam to the new raw-WS `wsFactory` seam (new `FakeWebSocket` + `fakeWs()` helper, `TEST_KEY` const); added `sendKeepAlive()` to the streaming-path `FakeSocket`. Streaming test untouched.
+  - `src/services/stt/deepgram.ts` — raw-WS rewrite (was sitting uncommitted in the working tree) committed alongside so the branch is self-consistent; the one-shot path needs `wsFactory` for the tests to pass.
+- npm test result: `Test Files 7 passed (7) | Tests 102 passed | 3 skipped (105)`
+- Notes: The brief's premise ("merged `apiKey: TEST_KEY wsFactory:` on line 178") did NOT match the on-disk file — there was no such corruption. Actual state: the raw-WS rewrite of `src/services/stt/deepgram.ts` was uncommitted, and the committed test still drove the old SDK-client seam, so 5 STT tests failed (`SttNetworkError` on every `transcribe()`). Fix = drive `wsFactory` in the 5 one-shot tests. All 8 STT tests now pass; total 105 ≥ 104. No `apiKey: TEST_KEY\s+wsFactory` match on any line (grep clean). `src/services/stt/deepgram.ts` content not modified beyond the existing working-tree rewrite. Stray `orker-latency-test.py` (0-byte) left untracked.

@@ -15,11 +15,12 @@ import {
   type TranscriptChunk,
 } from '../../../src/services/stt/types.js';
 
+const TEST_KEY = 'test-key';
 const silentLogger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
 
 type SocketHandler = (data?: unknown) => void;
 
-/** Minimal fake of the Deepgram v1 listen WebSocket socket. */
+/** Minimal fake of the Deepgram v1 listen WebSocket socket (streaming path). */
 class FakeSocket implements SttSocketLike {
   handlers: Record<string, SocketHandler[]> = {};
   sentMedia: Buffer[] = [];
@@ -41,11 +42,36 @@ class FakeSocket implements SttSocketLike {
     /* no-op; tests override to synthesize the final result */
   }
 
+  sendKeepAlive(): void {}
+
   sendCloseStream(): void {}
 
   close(): void {
     this.closeCount += 1;
     this.emit('close', { code: 1000 });
+  }
+
+  emit(event: string, data?: unknown): void {
+    for (const handler of this.handlers[event] ?? []) handler(data);
+  }
+}
+
+/** Minimal fake of the raw WebSocket used by the one-shot transcribe path. */
+class FakeWebSocket {
+  handlers: Record<string, SocketHandler[]> = {};
+  sent: Array<Buffer | string> = [];
+  closeCount = 0;
+
+  addEventListener(event: string, handler: SocketHandler): void {
+    (this.handlers[event] ??= []).push(handler);
+  }
+
+  send(data: Buffer | string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closeCount += 1;
   }
 
   emit(event: string, data?: unknown): void {
@@ -61,6 +87,10 @@ function fakeClient(socket: FakeSocket): DeepgramClientLike {
       },
     },
   };
+}
+
+function fakeWs(socket: FakeWebSocket): (url: string) => WebSocket {
+  return () => socket as unknown as WebSocket;
 }
 
 /** Build a minimal valid RIFF/WAVE 16kHz mono 16-bit PCM buffer. */
@@ -112,21 +142,24 @@ function makeFlac(durationSeconds: number, sampleRate = 16000): Buffer {
 
 describe('DeepgramSttService', () => {
   it('transcribes a 3-second wav via the streaming endpoint', async () => {
-    const socket = new FakeSocket();
+    const socket = new FakeWebSocket();
     const service = new DeepgramSttService({
-      apiKey: 'test-key',
-      client: fakeClient(socket),
+      apiKey: TEST_KEY,
+      wsFactory: fakeWs(socket),
       logger: silentLogger,
     });
 
-    socket.sendFinalize = () => {
+    setTimeout(() => {
+      socket.emit('open');
       socket.emit('message', {
-        type: 'Results',
-        is_final: true,
-        duration: 3.0,
-        channel: { alternatives: [{ transcript: 'hello world', confidence: 0.98 }] },
+        data: JSON.stringify({
+          type: 'Results',
+          is_final: true,
+          duration: 3.0,
+          channel: { alternatives: [{ transcript: 'hello world', confidence: 0.98 }] },
+        }),
       });
-    };
+    }, 10);
 
     const result = await service.transcribe(makeWav(3));
 
@@ -136,24 +169,28 @@ describe('DeepgramSttService', () => {
     expect(result.model).toBe('nova-3');
     // cost = 3s / 60s * $0.0077
     expect(result.costEstimateUsd).toBeCloseTo((3 / 60) * 0.0077, 6);
-    expect(socket.sentMedia.length).toBeGreaterThan(0);
+    expect(socket.sent.length).toBeGreaterThan(0);
   });
 
   it('accepts a readable stream of wav bytes', async () => {
-    const socket = new FakeSocket();
-    socket.sendFinalize = () => {
-      socket.emit('message', {
-        type: 'Results',
-        is_final: true,
-        duration: 1.0,
-        channel: { alternatives: [{ transcript: 'streamed ok', confidence: 1 }] },
-      });
-    };
+    const socket = new FakeWebSocket();
     const service = new DeepgramSttService({
-      apiKey: 'test-key',
-      client: fakeClient(socket),
+      apiKey: TEST_KEY,
+      wsFactory: fakeWs(socket),
       logger: silentLogger,
     });
+
+    setTimeout(() => {
+      socket.emit('open');
+      socket.emit('message', {
+        data: JSON.stringify({
+          type: 'Results',
+          is_final: true,
+          duration: 1.0,
+          channel: { alternatives: [{ transcript: 'streamed ok', confidence: 1 }] },
+        }),
+      });
+    }, 10);
 
     const wav = makeWav(1);
     const audio = Readable.from([wav.subarray(0, 100), wav.subarray(100)]);
@@ -164,20 +201,24 @@ describe('DeepgramSttService', () => {
   });
 
   it('accepts a flac input', async () => {
-    const socket = new FakeSocket();
-    socket.sendFinalize = () => {
-      socket.emit('message', {
-        type: 'Results',
-        is_final: true,
-        duration: 1.0,
-        channel: { alternatives: [{ transcript: 'flac works', confidence: 1 }] },
-      });
-    };
+    const socket = new FakeWebSocket();
     const service = new DeepgramSttService({
-      apiKey: 'test-key',
-      client: fakeClient(socket),
+      apiKey: TEST_KEY,
+      wsFactory: fakeWs(socket),
       logger: silentLogger,
     });
+
+    setTimeout(() => {
+      socket.emit('open');
+      socket.emit('message', {
+        data: JSON.stringify({
+          type: 'Results',
+          is_final: true,
+          duration: 1.0,
+          channel: { alternatives: [{ transcript: 'flac works', confidence: 1 }] },
+        }),
+      });
+    }, 10);
 
     const result = await service.transcribe(makeFlac(1));
 
@@ -187,8 +228,8 @@ describe('DeepgramSttService', () => {
 
   it('rejects an mp3-style buffer with a clear 400 FormatError', async () => {
     const service = new DeepgramSttService({
-      apiKey: 'test-key',
-      client: fakeClient(new FakeSocket()),
+      apiKey: TEST_KEY,
+      wsFactory: fakeWs(new FakeWebSocket()),
       logger: silentLogger,
     });
     const mp3 = Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00');
@@ -200,8 +241,8 @@ describe('DeepgramSttService', () => {
 
   it('rejects a wav that is not 16kHz mono', async () => {
     const service = new DeepgramSttService({
-      apiKey: 'test-key',
-      client: fakeClient(new FakeSocket()),
+      apiKey: TEST_KEY,
+      wsFactory: fakeWs(new FakeWebSocket()),
       logger: silentLogger,
     });
 
@@ -212,14 +253,13 @@ describe('DeepgramSttService', () => {
   });
 
   it('throws AuthError on an invalid API key (401)', async () => {
-    const socket = new FakeSocket();
-    socket.waitForOpen = async () => {
-      socket.emit('error', new Error('HTTP 401 Unauthorized'));
-      return socket;
-    };
     const service = new DeepgramSttService({
       apiKey: 'bad-key',
-      client: fakeClient(socket),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        setTimeout(() => socket.emit('close', { code: 1008 }), 10);
+        return socket as unknown as WebSocket;
+      },
       logger: silentLogger,
     });
 
@@ -228,10 +268,10 @@ describe('DeepgramSttService', () => {
   });
 
   it('throws TimeoutError instead of hanging when the provider is slow', async () => {
-    const socket = new FakeSocket(); // never emits a final result
+    const socket = new FakeWebSocket(); // never emits a final result
     const service = new DeepgramSttService({
-      apiKey: 'test-key',
-      client: fakeClient(socket),
+      apiKey: TEST_KEY,
+      wsFactory: fakeWs(socket),
       logger: silentLogger,
     });
 
@@ -247,7 +287,7 @@ describe('DeepgramSttService', () => {
   it('streams partial, end_of_turn and final chunks', async () => {
     const socket = new FakeSocket();
     const service = new DeepgramSttService({
-      apiKey: 'test-key',
+      apiKey: TEST_KEY,
       client: fakeClient(socket),
       logger: silentLogger,
     });
