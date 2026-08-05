@@ -156,3 +156,34 @@
 - D7.4 pattern mirror: same soft-budget + STRICT_LATENCY shape as the TTS test softened in D7.4.
 - Reviewer verdict: PASS — see `docs/reviews/pr18-smoke-budget.md`
 - Notes: edit landed correctly; subagent exited before committing while probing for the API key in its shell context (DEEPGRAM_API_KEY not present there, only in orchestrator session). Orchestrator verified locally with API key, then committed per D7.3 with explicit attribution in the commit message.
+## m2-19 — coder (opencode build, deepseek-v4-pro) — 2026-08-05T20:25Z
+
+**Done:** Stories #19 (SQLite SessionStore) + #20 (Cross-Session Recall) implemented; 21 new tests, 123/126 total green.
+
+**Branch:** m2/19-sqlite-session-store
+**Commit:** dadde6b (orchestrator-committed per D7.3 — agent exited before committing)
+**Files touched:**
+- ADD apps/server/src/session/sqlite-store.ts (137 LOC)
+- ADD apps/server/src/session/recall.ts (~98 LOC)
+- ADD apps/server/src/session/index.ts (barrel re-export)
+- ADD tests/session/sqlite-store.test.ts (8 tests)
+- ADD tests/session/recall.test.ts (13 tests)
+- EDIT apps/server/src/session/store.ts (createSessionStore factory)
+- EDIT apps/server/src/routes/voice.ts (recall() seam + preamble injection)
+- EDIT apps/server/scripts/api-smoke.ts (uses createSessionStore + recallPriorSession)
+- EDIT package.json (+better-sqlite3 ^13.0.3, +@types/better-sqlite3 ^9.6.0)
+- EDIT .gitignore (+data/ for SQLite session DBs)
+
+**Acceptance evidence:**
+- vitest run (full suite): 9 test files, 123 passed | 3 skipped (126 total)
+  - tests/session/sqlite-store.test.ts: 8/8 — round-trip, upsert, delete, sort, restart, concurrent, fail-fast
+  - tests/session/recall.test.ts: 13/13 — same-session, new-session, 7d window edge, max 200 cap, no-prior
+- typecheck: 10 pre-existing errors in apps/server/src/hermes/manager.ts + scripts; SAME as main, NOT introduced by this wave
+
+**Reviewer verdict:** PENDING (PR open after HANDOFF)
+
+**Open issues:**
+- None blocking. Typecheck debt on manager.ts is M5 reliability scope.
+- COMMIT note: D7.3 orchestrator-commit pattern applied (agent exited clean before commit; orchestrator verified tests pass + committed with explicit attribution in commit body).
+
+**Boundary check:** Untouched — apps/server/src/hermes/**, apps/server/src/services/**, apps/server/src/api/**, docs/reviews/**, .opencode/**, .github/**.
