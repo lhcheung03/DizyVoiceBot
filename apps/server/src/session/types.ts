@@ -25,4 +25,6 @@ export interface Session {
   messages: SessionMessage[];
   createdAt: number;
   lastActivityAt: number;
+  /** Story #22: titles already surfaced this session (max once per commitment). */
+  surfacedTitles?: string[];
 }

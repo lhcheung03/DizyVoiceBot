@@ -28,6 +28,7 @@ import { HermesManager } from "../src/hermes/manager.js";
 import { createSessionStore } from "../src/session/store.js";
 import { DEFAULT_RECALL_DAYS, recallPriorSession } from "../src/session/recall.js";
 import { createVaultJournalReader } from "../src/journal/index.js";
+import { createVaultCommitmentsReader } from "../src/surfacing/index.js";
 import { createVoiceRouter } from "../src/routes/voice.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -104,6 +105,8 @@ async function main(): Promise<void> {
       recall: (sid: string) => recallPriorSession(session, sid, { days: recallDays }),
       // Story #21: vault journal reader (real vault default).
       journal: createVaultJournalReader(),
+      // Story #22: unprompted surfacing of upcoming commitments.
+      surface: createVaultCommitmentsReader(),
     }),
   );
 
