@@ -2,14 +2,15 @@
 
 > A voice chat interface for Hermes Agent. Push-to-talk, low-latency, persistent memory. Replacement for the abandoned `hermes-hud` prototype.
 
-**Status:** KICKOFF — M0 in progress.
+**Status:** M1 in progress — voice pipeline core (waves 1+2 merged, 72 tests).
 **Repo:** https://github.com/lhcheung03/DizyVoiceBot
 **Vault:** `Project/DizyVoiceBot/` (working memory + decisions)
 **Live (planned):** TBD — `voice.dizycow.com` (Cloudflare tunnel, like hermes-hud had `hermeshub.dizycow.com`)
 
 ## Quick start
 
-> Coming with M0. M0 = scaffold + verify-the-loop: build/run/test/ship a no-op end-to-end.
+> M0 = scaffold + verify-the-loop: build/run/test/ship a no-op end-to-end. ✅ closed 2026-08-05 (v0.0.0 tagged)
+> M1 = voice pipeline core (in progress): STT + TTS + Hermes worker + `/api/voice` + `/health` merged to main.
 
 ## Why this exists
 
