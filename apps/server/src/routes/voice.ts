@@ -25,6 +25,7 @@ import type { TtsService } from "../../../../src/services/tts/index.js";
 import type { Session } from "../session/types.js";
 import type { SessionStore } from "../session/store.js";
 import type { RecallPreamble } from "../session/recall.js";
+import type { JournalDate, JournalReader } from "../journal/index.js";
 import {
   VoiceConversionError,
   VoiceInputError,
@@ -68,6 +69,47 @@ export interface VoiceRouteDeps {
   maxContextMessages?: number;
   /** Story #20: cross-session recall. Called for new sessions with a known id. */
   recall?: (sessionId: string) => RecallPreamble | undefined;
+  /** Story #21: vault journal reader (read-only). */
+  journal?: JournalReader;
+}
+
+// ---------------------------------------------------------------------------
+// Journal trigger helpers (story #21)
+// ---------------------------------------------------------------------------
+
+const JOURNAL_TRIGGERS: RegExp[] = [
+  /what did we talk about today/i,
+  /summarize.*yesterday/i,
+  /what's in.*journal/i,
+  /what.*journal.*today/i,
+  /today's journal/i,
+  /last[ -]?7[ -]?days/i,
+];
+
+function yyyyMmDdFor(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function resolveJournalDate(text: string): JournalDate {
+  const lower = text.toLowerCase();
+  if (/last[ -]?7[ -]?days/.test(lower)) return "last-7-days";
+  if (/\byesterday\b/.test(lower)) {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return yyyyMmDdFor(d) as JournalDate;
+  }
+  return "today";
+}
+
+async function buildJournalPreamble(
+  text: string,
+  journal?: JournalReader,
+): Promise<string | undefined> {
+  if (!journal || !JOURNAL_TRIGGERS.some((r) => r.test(text))) return undefined;
+  const date = resolveJournalDate(text);
+  const summary = await journal.summary(date);
+  if (!summary) return undefined;
+  return `[system: journal: ${summary}]`;
 }
 
 /**
@@ -83,6 +125,7 @@ function buildContextPrompt(
   currentText: string,
   maxContextMessages: number,
   preamble?: RecallPreamble,
+  journalPreamble?: string,
 ): string {
   const conversation = (() => {
     if (messages.length === 0) return currentText;
@@ -93,7 +136,8 @@ function buildContextPrompt(
     return `Prior conversation:\n${transcript}\n\nUser: ${currentText}`;
   })();
 
-  if (preamble) return `${preamble}\n\n${conversation}`;
+  const systemBlocks = [preamble, journalPreamble].filter(Boolean).join("\n");
+  if (systemBlocks) return `${systemBlocks}\n\n${conversation}`;
   return conversation;
 }
 
@@ -208,10 +252,15 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
       const preamble =
         hadHeader && !stored && deps.recall ? deps.recall(sessionId) : undefined;
 
+      // Story #21: journal preamble — fold vault journal context when the
+      // user asks a journal-related question. Non-trigger queries → undefined
+      // (constant regex cost, no file I/O).
+      const journalPreamble = await buildJournalPreamble(userText, deps.journal);
+
       const hermesStartedAt = performance.now();
       let responseText: string;
       try {
-        const prompt = buildContextPrompt(session.messages, userText, maxContextMessages, preamble);
+        const prompt = buildContextPrompt(session.messages, userText, maxContextMessages, preamble, journalPreamble);
         responseText = await sendMessage(prompt);
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);

@@ -17,7 +17,8 @@
     "health:smoke": "tsx apps/server/scripts/health-smoke.ts",
     "hermes:smoke": "tsx apps/server/scripts/hermes-smoke.ts",
     "test:hermes": "vitest run tests/hermes/manager.test.ts",
-    "smoke:api": "tsx apps/server/scripts/api-smoke.ts"
+    "smoke:api": "tsx apps/server/scripts/api-smoke.ts",
+    "smoke:journal": "tsx apps/server/scripts/journal-smoke.ts"
   },
   "dependencies": {
     "@deepgram/sdk": "^5.7.0",
