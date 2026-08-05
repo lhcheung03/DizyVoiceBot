@@ -24,6 +24,7 @@ import type { SttService } from "../../../../src/services/stt/types.js";
 import type { TtsService } from "../../../../src/services/tts/index.js";
 import type { Session } from "../session/types.js";
 import type { SessionStore } from "../session/store.js";
+import type { RecallPreamble } from "../session/recall.js";
 import {
   VoiceConversionError,
   VoiceInputError,
@@ -65,24 +66,35 @@ export interface VoiceRouteDeps {
   now?: () => number;
   /** Story #12: cap on prior messages prepended to each Hermes prompt. */
   maxContextMessages?: number;
+  /** Story #20: cross-session recall. Called for new sessions with a known id. */
+  recall?: (sessionId: string) => RecallPreamble | undefined;
 }
 
 /**
  * Fold prior conversation into the next Hermes prompt. Hermes' `chat(message)`
  * takes a single string, so we prepend the recent transcript instead of a
  * native history object (brief note: fallback is permitted).
+ *
+ * Story #20: an optional recall preamble is injected BEFORE all user/assistant
+ * content, acting as a system-level hint on the single-string Hermes API.
  */
 function buildContextPrompt(
   messages: Session["messages"],
   currentText: string,
   maxContextMessages: number,
+  preamble?: RecallPreamble,
 ): string {
-  if (messages.length === 0) return currentText;
-  const recent = messages.slice(-maxContextMessages);
-  const transcript = recent
-    .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
-    .join("\n");
-  return `Prior conversation:\n${transcript}\n\nUser: ${currentText}`;
+  const conversation = (() => {
+    if (messages.length === 0) return currentText;
+    const recent = messages.slice(-maxContextMessages);
+    const transcript = recent
+      .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
+      .join("\n");
+    return `Prior conversation:\n${transcript}\n\nUser: ${currentText}`;
+  })();
+
+  if (preamble) return `${preamble}\n\n${conversation}`;
+  return conversation;
 }
 
 interface VoiceRequestShape {
@@ -133,14 +145,19 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
 
     const mode = hasAudio ? "audio" : "text";
 
-    // ---- session state (story #12) -------------------------------------------
+    // ---- session state (story #12 + #20) --------------------------------------
     // Client-provided X-Session-Id, else a fresh UUID echoed back in the
     // response header so the client can resume context next turn. Expired or
     // max-age sessions fall through to a fresh buffer via lazy eviction.
+    // Story #20: track whether the header id was provided AND found in the
+    // store so we can trigger cross-session recall only for genuinely new
+    // sessions (same-session path or absent header → no recall).
     const headerSessionId = req.header("X-Session-Id")?.trim();
-    const sessionId = headerSessionId && headerSessionId.length > 0 ? headerSessionId : randomUUID();
+    const hadHeader = headerSessionId !== undefined && headerSessionId.length > 0;
+    const sessionId = hadHeader ? headerSessionId : randomUUID();
+    const stored = sessions?.get(sessionId);
     const session: Session =
-      sessions?.get(sessionId) ?? { id: sessionId, messages: [], createdAt: now(), lastActivityAt: now() };
+      stored ?? { id: sessionId, messages: [], createdAt: now(), lastActivityAt: now() };
 
     try {
       // ---- input acquisition -------------------------------------------------
@@ -186,10 +203,15 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
       }
 
       // ---- Hermes --------------------------------------------------------------
+      // Story #20: recall preamble for genuinely new sessions (header provided
+      // but not found in store). Same-session path and absent header → no recall.
+      const preamble =
+        hadHeader && !stored && deps.recall ? deps.recall(sessionId) : undefined;
+
       const hermesStartedAt = performance.now();
       let responseText: string;
       try {
-        const prompt = buildContextPrompt(session.messages, userText, maxContextMessages);
+        const prompt = buildContextPrompt(session.messages, userText, maxContextMessages, preamble);
         responseText = await sendMessage(prompt);
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);

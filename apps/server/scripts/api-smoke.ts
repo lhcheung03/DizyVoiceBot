@@ -25,7 +25,8 @@ import express from "express";
 import { createSttService } from "../../../src/services/stt/index.js";
 import { createDeepgramTtsService } from "../../../src/services/tts/deepgram.js";
 import { HermesManager } from "../src/hermes/manager.js";
-import { InMemorySessionStore } from "../src/session/in-memory.js";
+import { createSessionStore } from "../src/session/store.js";
+import { DEFAULT_RECALL_DAYS, recallPriorSession } from "../src/session/recall.js";
 import { createVoiceRouter } from "../src/routes/voice.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -78,6 +79,13 @@ async function main(): Promise<void> {
   if (process.env.SMOKE_HERMES_PROVIDER) chatParams.provider = process.env.SMOKE_HERMES_PROVIDER;
   if (process.env.SMOKE_HERMES_MODEL) chatParams.model = process.env.SMOKE_HERMES_MODEL;
 
+  const session = createSessionStore();
+
+  const recallDays = (() => {
+    const v = Number(process.env.CROSS_SESSION_RECALL_DAYS);
+    return Number.isFinite(v) && v > 0 ? v : DEFAULT_RECALL_DAYS;
+  })();
+
   const app = express();
   app.use(express.json({ limit: "25mb" }));
   app.use(
@@ -88,9 +96,11 @@ async function main(): Promise<void> {
       hermes: {
         chat: (message: string) => hermes.chat(message, chatParams),
       },
-      // Story #12: in-memory multi-turn state (30 min idle / 24 h max age).
-      session: new InMemorySessionStore(),
+      // Stories #12 + #19: disk-backed session store (SQLite default).
+      session,
       latencyBudgetMs: LATENCY_BUDGET_MS,
+      // Story #20: cross-session recall (7-day window, most-recent prior).
+      recall: (sid: string) => recallPriorSession(session, sid, { days: recallDays }),
     }),
   );
 
@@ -187,6 +197,10 @@ async function main(): Promise<void> {
   } finally {
     server.close();
     hermes.stop();
+    // Graceful shutdown: close the session store if it has a close() method.
+    if (typeof (session as unknown as { close?: unknown }).close === "function") {
+      (session as unknown as { close: () => void }).close();
+    }
   }
 }
 

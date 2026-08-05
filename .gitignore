@@ -34,5 +34,11 @@ Thumbs.db
 coverage/
 .nyc_output/
 
+# Session DB (SQLite)
+data/
+*.db
+*.db-wal
+*.db-shm
+
 # Build artifacts
 *.tsbuildinfo
