@@ -5,10 +5,6 @@
  * pre-recorded endpoint, so billing is per-second (no 15s rounding).
  * EOT is Nova-3's integrated end-of-turn detection — no external VAD.
  *
- * Connection pooling: `transcribe()` keeps a single reusable socket so
- * consecutive one-shot requests skip the TLS/WS handshake (~700ms saved).
- * `transcribeStream()` always opens its own socket (M6 barge-in seam).
- *
  * Carry-over guardrails baked in (hermes-hud lessons):
  * - SDK v5 API shape: `new DeepgramClient({ apiKey })`, `listen.v1.connect`.
  * - Auth header is `Token <key>` (SDK handles this internally on the socket).
@@ -46,15 +42,10 @@ export interface SttSocketLike {
     handler: (data?: unknown) => void,
   ): void;
   waitForOpen(): Promise<unknown>;
-  /** Start the WebSocket connection (required for @deepgram/sdk v5.7+ custom client). */
-  connect(): void;
   sendMedia(message: ArrayBuffer | ArrayBufferView | Blob): void;
   sendFinalize(message: { type: 'Finalize' }): void;
   sendCloseStream(message: { type: 'CloseStream' }): void;
   close(): void;
-  /** WebSocket readyState — 0=CONNECTING, 1=OPEN, 2=CLOSING, 3=CLOSED.
-   *  Optional for backward compat; pool uses it to detect dead sockets. */
-  readonly readyState?: number;
 }
 
 /** Minimal structural shape of the Deepgram client's listen.v1.connect(). */
@@ -152,39 +143,10 @@ const consoleLogger: Logger = {
   error: (message) => console.error(message),
 };
 
-/** Connect args used for all one-shot transcribe calls. */
-function connectOpts(
-  encoding: 'linear16' | 'flac',
-  language?: string,
-  interim = false,
-): SttConnectArgs {
-  return {
-    model: STT_MODEL,
-    language,
-    interim_results: interim,
-    encoding,
-    sample_rate: STT_SAMPLE_RATE,
-    smart_format: true,
-    punctuate: true,
-  };
-}
-
 export class DeepgramSttService implements SttService {
   private readonly client: DeepgramClientLike;
   private readonly logger: Logger;
   private readonly defaultTimeoutMs: number;
-
-  // ── Connection pool ────────────────────────────────────────────────
-  private pooledSocket: SttSocketLike | null = null;
-  private socketInUse = false;
-
-  /** Close handler registered on idle pooled sockets to detect server-side close. */
-  private readonly onPoolSocketClosed = (): void => {
-    if (this.pooledSocket) {
-      this.pooledSocket = null;
-      this.socketInUse = false;
-    }
-  };
 
   constructor(opts: DeepgramSttServiceOptions = {}) {
     const apiKey = opts.apiKey ?? process.env.DEEPGRAM_API_KEY;
@@ -201,15 +163,6 @@ export class DeepgramSttService implements SttService {
     this.defaultTimeoutMs = opts.timeoutMs ?? STT_DEFAULT_TIMEOUT_MS;
   }
 
-  /** Close the pooled socket (graceful shutdown / test teardown). */
-  async close(): Promise<void> {
-    if (this.pooledSocket) {
-      try { this.pooledSocket.close(); } catch { /* best-effort */ }
-      this.pooledSocket = null;
-      this.socketInUse = false;
-    }
-  }
-
   async transcribe(
     audio: Buffer | NodeJS.ReadableStream,
     opts: TranscribeOptions = {},
@@ -218,75 +171,30 @@ export class DeepgramSttService implements SttService {
     const info = validateFormat(buf);
     const payload = extractPayload(buf, info);
     const timeoutMs = opts.timeoutMs ?? this.defaultTimeoutMs;
-    const encoding = info.kind === 'flac' ? 'flac' as const : 'linear16' as const;
 
     const startedAt = performance.now();
+    const final = await this.transcribeBuffer(payload, {
+      language: opts.language,
+      interim: opts.interim ?? false,
+      timeoutMs,
+      encoding: info.kind === 'flac' ? 'flac' : 'linear16',
+    });
+    const latencyMs = Math.round(performance.now() - startedAt);
+    const costEstimateUsd = estimateCostUsd(info.durationSeconds);
 
-    // ── Acquire socket: reuse pooled if idle, else open fresh ──
-    let socket: SttSocketLike;
-    let pooled = false;
+    this.logger.info(
+      `[stt] model=${STT_MODEL} duration=${info.durationSeconds.toFixed(2)}s ` +
+        `cost≈$${costEstimateUsd.toFixed(6)} latency=${latencyMs}ms text="${final.text}"`,
+    );
 
-    if (this.pooledSocket && !this.socketInUse) {
-      const rs = this.pooledSocket.readyState;
-      if (rs === undefined || rs === 1 /* OPEN */) {
-        socket = this.pooledSocket;
-        this.socketInUse = true;
-        pooled = true;
-      } else {
-        // Stale pooled socket — discard
-        try { this.pooledSocket.close(); } catch { /* ignore */ }
-        this.pooledSocket = null;
-        socket = await this.client.listen.v1.connect(connectOpts(encoding, opts.language, opts.interim ?? false));
-      }
-    } else {
-      socket = await this.client.listen.v1.connect(connectOpts(encoding, opts.language, opts.interim ?? false));
-    }
-
-    try {
-      const final = await this.transcribeBuffer(payload, {
-        language: opts.language,
-        interim: opts.interim ?? false,
-        timeoutMs,
-        encoding,
-      }, socket);
-
-      // ── Success: return socket to pool ──
-      if (pooled) {
-        // Re-register idle-close detection
-        socket.on('close', this.onPoolSocketClosed);
-        socket.on('error', this.onPoolSocketClosed);
-        this.socketInUse = false;
-      } else {
-        this.addSocketToPool(socket);
-      }
-
-      const latencyMs = Math.round(performance.now() - startedAt);
-      const costEstimateUsd = estimateCostUsd(info.durationSeconds);
-
-      this.logger.info(
-        `[stt] model=${STT_MODEL} duration=${info.durationSeconds.toFixed(2)}s ` +
-          `cost≈$${costEstimateUsd.toFixed(6)} latency=${latencyMs}ms text="${final.text}"`,
-      );
-
-      return {
-        text: final.text,
-        confidence: final.confidence,
-        duration: info.durationSeconds,
-        language: opts.language,
-        costEstimateUsd,
-        model: STT_MODEL,
-      };
-    } catch (err) {
-      // ── Failure: discard socket, don't return to pool ──
-      if (pooled) {
-        try { socket.close(); } catch { /* ignore */ }
-        this.pooledSocket = null;
-        this.socketInUse = false;
-      } else {
-        try { socket.close(); } catch { /* ignore */ }
-      }
-      throw err;
-    }
+    return {
+      text: final.text,
+      confidence: final.confidence,
+      duration: info.durationSeconds,
+      language: opts.language,
+      costEstimateUsd,
+      model: STT_MODEL,
+    };
   }
 
   async *transcribeStream(
@@ -331,9 +239,6 @@ export class DeepgramSttService implements SttService {
     socket.on('error', (err: unknown) => queue.push(mapDeepgramError(err)));
     socket.on('close', () => queue.close());
 
-    // Start the WebSocket connection (required for @deepgram/sdk v5.7+ custom client).
-    socket.connect();
-
     try {
       try {
         await this.withTimeout(socket.waitForOpen(), timeoutMs, () => socket.close());
@@ -358,28 +263,10 @@ export class DeepgramSttService implements SttService {
     }
   }
 
-  // ── Pool helpers ────────────────────────────────────────────────────
-
-  /** Try to add `socket` to the idle pool. If pool already has a socket,
-   *  close the incoming one (we never replace a live pooled socket). */
-  private addSocketToPool(socket: SttSocketLike): void {
-    if (this.pooledSocket) {
-      try { socket.close(); } catch { /* ignore */ }
-      return;
-    }
-    this.pooledSocket = socket;
-    this.socketInUse = false;
-    socket.on('close', this.onPoolSocketClosed);
-    socket.on('error', this.onPoolSocketClosed);
-  }
-
   /**
    * One-shot transcription over the streaming socket. Resolves on the first
    * final result (is_final/speech_final/from_finalize) or when the socket
    * closes with accumulated finals. Rejects on timeout / auth / network error.
-   *
-   * @param reuseSocket  If provided, skips `connect()` + `waitForOpen()` —
-   *                     the socket is presumed already open by the pool.
    */
   private async transcribeBuffer(
     payload: AudioPayload,
@@ -389,16 +276,16 @@ export class DeepgramSttService implements SttService {
       timeoutMs: number;
       encoding: 'linear16' | 'flac';
     },
-    reuseSocket?: SttSocketLike,
   ): Promise<FinalResult> {
-    const socket = reuseSocket ?? await this.client.listen.v1.connect(connectOpts(
-      opts.encoding,
-      opts.language,
-      opts.interim,
-    ));
-    // A socket is "already open" if its readyState === 1 (OPEN).
-    // Fresh sockets from client.listen.v1.connect() are CONNECTING (0).
-    const alreadyOpen = socket.readyState === 1;
+    const socket = await this.client.listen.v1.connect({
+      model: STT_MODEL,
+      language: opts.language,
+      interim_results: opts.interim,
+      encoding: opts.encoding,
+      sample_rate: STT_SAMPLE_RATE,
+      smart_format: true,
+      punctuate: true,
+    });
     let timedOut = false;
 
     const result = new Promise<FinalResult>((resolve, reject) => {
@@ -447,13 +334,7 @@ export class DeepgramSttService implements SttService {
         }
       });
 
-      // Start the WebSocket connection (only if not already open).
-      if (!alreadyOpen) {
-        socket.connect();
-      }
-
       // Kick off the send phase; waitForOpen failures (e.g. 401) surface here.
-      // Always await waitForOpen — for already-open sockets it resolves immediately.
       (async () => {
         await socket.waitForOpen();
         for (const chunk of chunkBuffer(payload.body)) {

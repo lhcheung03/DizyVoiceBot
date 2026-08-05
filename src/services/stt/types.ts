@@ -73,10 +73,6 @@ export interface SttService {
     audio: NodeJS.ReadableStream,
     opts?: TranscribeOptions,
   ): AsyncIterable<TranscriptChunk>;
-
-  /** Close any pooled connection (graceful shutdown / test teardown).
-   *  Optional — callers use `service.close?.()`. */
-  close?(): Promise<void> | void;
 }
 
 export type SttProvider = 'deepgram';

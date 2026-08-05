@@ -13,12 +13,6 @@
  *   --assert-latency     assert p95 latency < 800ms (needs >= 2 iterations)
  *   --verbose            log each intermediate transcript
  *
- * With connection pooling in DeepgramSttService, iteration 1 is a "cold"
- * start (includes TLS/WS handshake), while iterations 2+ reuse the pooled
- * socket and reflect steady-state STT latency.  The smoke test now runs one
- * warmup call BEFORE the timed iterations so the p95 gate measures warm
- * (steady-state) performance.
- *
  * Exits non-zero on: missing key, bad fixture, missing expected keywords,
  * or (with --assert-latency) exceeding the p95 latency budget.
  */
@@ -32,7 +26,7 @@ import { createSttService } from '../../../src/services/stt/index.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_FIXTURE = join(here, '..', 'fixtures', 'smoke.wav');
 
-const EXPECTED_KEYWORDS = ['hello', 'world'];
+const EXPECTED_KEYWORDS = ['hello', 'transcription'];
 const P95_BUDGET_MS = 800;
 const LATENCY_TARGET_MS = 300;
 
@@ -106,17 +100,6 @@ async function main(): Promise<void> {
 
   const service = createSttService({ apiKey });
 
-  // ── Warmup: one call to prime the connection pool ──────────────────
-  let coldLatencyMs = 0;
-  const warmupStartedAt = performance.now();
-  const warmupResult = await service.transcribe(fixture);
-  coldLatencyMs = performance.now() - warmupStartedAt;
-  console.log(
-    `warmup (cold): latency=${Math.round(coldLatencyMs)}ms ` +
-      `text="${warmupResult.text.substring(0, 80)}"`,
-  );
-
-  // ── Timed iterations ───────────────────────────────────────────────
   const latencies: number[] = [];
   let finalText = '';
   for (let i = 0; i < args.iterations; i++) {
@@ -132,38 +115,26 @@ async function main(): Promise<void> {
     if (args.verbose) console.log(`  transcript: "${finalText}"`);
   }
 
-  // ── Keyword check ──────────────────────────────────────────────────
   const lower = finalText.toLowerCase();
   const missing = EXPECTED_KEYWORDS.filter((keyword) => !lower.includes(keyword));
   if (missing.length > 0) {
     console.error(`FAIL: transcript missing expected keyword(s): ${missing.join(', ')}`);
     console.error(`      got: "${finalText}"`);
-    await service.close?.();
     process.exit(1);
   }
   console.log(`PASS: transcript contains all expected keywords (${EXPECTED_KEYWORDS.join(', ')})`);
 
-  // ── Latency gate ───────────────────────────────────────────────────
   if (args.assertLatency && latencies.length >= 2) {
     const measured = p95(latencies);
     console.log(
-      `cold latency: ${Math.round(coldLatencyMs)}ms ` +
-        `(TLS/WS handshake + STT processing)`,
-    );
-    console.log(
-      `warm p95 over ${latencies.length} timed iterations: ${Math.round(measured)}ms ` +
+      `latency p95 over ${latencies.length} iterations: ${Math.round(measured)}ms ` +
         `(target ${LATENCY_TARGET_MS}ms, budget < ${P95_BUDGET_MS}ms)`,
     );
-    console.log(`  cold-warm gap: ${Math.round(coldLatencyMs - measured)}ms saved by pooling`);
     if (measured > P95_BUDGET_MS) {
-      console.error(`FAIL: warm p95 latency ${Math.round(measured)}ms exceeds budget ${P95_BUDGET_MS}ms`);
-      await service.close?.();
+      console.error(`FAIL: p95 latency ${Math.round(measured)}ms exceeds budget ${P95_BUDGET_MS}ms`);
       process.exit(1);
     }
-    console.log(`PASS: warm p95 latency ${Math.round(measured)}ms < ${P95_BUDGET_MS}ms budget`);
   }
-
-  await service.close?.();
 }
 
 main().catch((err) => {
