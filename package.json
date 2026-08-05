@@ -13,7 +13,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "tts:smoke": "tsx apps/server/scripts/tts-smoke.ts",
-    "stt:smoke": "tsx apps/server/scripts/stt-smoke.ts"
+    "stt:smoke": "tsx apps/server/scripts/stt-smoke.ts",
+    "hermes:smoke": "tsx apps/server/scripts/hermes-smoke.ts",
+    "test:hermes": "vitest run tests/hermes/manager.test.ts"
   },
   "dependencies": {
     "@deepgram/sdk": "^5.7.0"
