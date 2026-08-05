@@ -13,13 +13,18 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "tts:smoke": "tsx apps/server/scripts/tts-smoke.ts",
-    "stt:smoke": "tsx apps/server/scripts/stt-smoke.ts"
+    "stt:smoke": "tsx apps/server/scripts/stt-smoke.ts",
+    "smoke:api": "tsx apps/server/scripts/api-smoke.ts"
   },
   "dependencies": {
-    "@deepgram/sdk": "^5.7.0"
+    "@deepgram/sdk": "^5.7.0",
+    "express": "^5.2.1"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.1",
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.2.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

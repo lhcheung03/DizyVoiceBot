@@ -1,0 +1,202 @@
+// apps/server/src/routes/voice.ts
+//
+// POST /api/voice — the M1 voice pipeline core (story #11).
+//
+// One surface for BOTH input modalities (the hermes-hud proven pattern):
+//   - { audio: base64 }  → decode → (ffmpeg) → STT → Hermes → TTS
+//   - { text: string }   → skip STT → Hermes → TTS
+//
+// Returns { success, text, response, audio: base64Wav }. Audio is always
+// synthesized (even for text input) so the caller can play the reply.
+//
+// Error contract (per brief):
+//   400  bad input (both/missing fields, invalid base64, empty text)
+//   502  STT/TTS upstream failure (Deepgram)
+//   500  Hermes worker crash or local audio conversion failure
+//
+// Latency budget: < 4s end-to-end (target 2.5s). Per-request timing is
+// logged for the cost/latency dashboards planned in M5.
+
+import { Router, type Request, type Response } from "express";
+
+import type { SttService } from "../../../../src/services/stt/types.js";
+import type { TtsService } from "../../../../src/services/tts/index.js";
+import {
+  VoiceConversionError,
+  VoiceInputError,
+  decodeBase64Audio,
+  prepareAudioForStt,
+  type ConvertToWavOptions,
+} from "./voice.helpers.js";
+
+/** Default end-to-end latency budget — brief: < 4s, target 2.5s. */
+export const LATENCY_BUDGET_MS = 4_000;
+
+export interface VoiceLogger {
+  info(message: string, meta?: Record<string, unknown>): void;
+  warn(message: string, meta?: Record<string, unknown>): void;
+  error(message: string, meta?: Record<string, unknown>): void;
+}
+
+const silentLogger: VoiceLogger = { info: () => {}, warn: () => {}, error: () => {} };
+
+export interface VoiceRouteDeps {
+  stt: Pick<SttService, "transcribe">;
+  tts: Pick<TtsService, "synthesize">;
+  /**
+   * Hermes client. The committed manager API is `chat(message)` (story #10);
+   * the brief's `sendMessage` name is normalized here in the adapter below.
+   */
+  hermes: { chat(message: string): Promise<string> };
+  logger?: VoiceLogger;
+  /** Injectable ffmpeg wrapper for tests. Defaults to the real one. */
+  convertToWav?: (buf: Buffer, options?: ConvertToWavOptions) => Promise<Buffer>;
+  /** Injectable latency budget override for tests. */
+  latencyBudgetMs?: number;
+}
+
+interface VoiceRequestShape {
+  audio?: unknown;
+  text?: unknown;
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function sanitizeText(value: unknown): string {
+  if (isString(value)) return value.trim();
+  return "";
+}
+
+/** Normalize whichever Hermes method the manager exposes. */
+function toSendMessage(hermes: { chat(message: string): Promise<string> }): (message: string) => Promise<string> {
+  return (message) => hermes.chat(message);
+}
+
+/**
+ * Build the POST /api/voice router. Deps are injected so tests can stub STT,
+ * TTS and Hermes without touching the network.
+ */
+export function createVoiceRouter(deps: VoiceRouteDeps): Router {
+  const router = Router();
+  const logger = deps.logger ?? silentLogger;
+  const sendMessage = toSendMessage(deps.hermes);
+  const latencyBudgetMs = deps.latencyBudgetMs ?? LATENCY_BUDGET_MS;
+
+  router.post("/", async (req: Request, res: Response) => {
+    const totalStartedAt = performance.now();
+    const body = (req.body ?? {}) as VoiceRequestShape;
+    const hasAudio = isString(body.audio) && body.audio.trim().length > 0;
+    const hasText = sanitizeText(body.text).length > 0;
+
+    // Exactly one of {audio, text} — both present or both missing → 400.
+    if (hasAudio === hasText) {
+      const error = hasAudio && hasText
+        ? "Provide exactly one of \"audio\" or \"text\", not both"
+        : "Provide either \"audio\" (base64) or \"text\" (string)";
+      return res.status(400).json({ success: false, error });
+    }
+
+    const mode = hasAudio ? "audio" : "text";
+
+    try {
+      // ---- input acquisition -------------------------------------------------
+      let userText: string;
+      let sttMs = 0;
+
+      if (hasAudio) {
+        const sttStartedAt = performance.now();
+        let wavBuffer: Buffer;
+        try {
+          // Strict base64 validation — a malformed payload is a 400, not a
+          // cryptic upstream failure.
+          const decoded = decodeBase64Audio(body.audio as string);
+          const prepared = await prepareAudioForStt(decoded, deps.convertToWav);
+          wavBuffer = prepared.buffer;
+        } catch (err) {
+          // Bad input (400) and local ffmpeg failure (500) — never 502.
+          if (err instanceof VoiceInputError || err instanceof VoiceConversionError) {
+            throw err;
+          }
+          throw new VoiceConversionError(
+            `audio preparation failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        let transcriptText: string;
+        try {
+          const transcript = await deps.stt.transcribe(wavBuffer);
+          transcriptText = transcript.text.trim();
+        } catch (err) {
+          // STT upstream failure (auth/network/format/timeout) → 502.
+          const detail = err instanceof Error ? err.message : String(err);
+          logger.error(`[voice] STT failed: ${detail}`, { mode, sttMs: Math.round(performance.now() - sttStartedAt) });
+          return res.status(502).json({ success: false, error: `STT failed: ${detail}` });
+        }
+        sttMs = performance.now() - sttStartedAt;
+        userText = transcriptText;
+
+        if (!userText) {
+          return res.status(400).json({ success: false, error: "No speech detected in audio" });
+        }
+      } else {
+        userText = sanitizeText(body.text);
+      }
+
+      // ---- Hermes --------------------------------------------------------------
+      const hermesStartedAt = performance.now();
+      let responseText: string;
+      try {
+        responseText = await sendMessage(userText);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        logger.error(`[voice] Hermes failed: ${detail}`, { mode, hermesMs: Math.round(performance.now() - hermesStartedAt) });
+        return res.status(500).json({ success: false, error: `Hermes failed: ${detail}` });
+      }
+      const hermesMs = performance.now() - hermesStartedAt;
+
+      // ---- TTS ------------------------------------------------------------------
+      const ttsStartedAt = performance.now();
+      let audioBuffer: Buffer;
+      try {
+        audioBuffer = await deps.tts.synthesize(responseText);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        logger.error(`[voice] TTS failed: ${detail}`, { mode, ttsMs: Math.round(performance.now() - ttsStartedAt) });
+        return res.status(502).json({ success: false, error: `TTS failed: ${detail}` });
+      }
+      const ttsMs = performance.now() - ttsStartedAt;
+
+      const totalMs = performance.now() - totalStartedAt;
+
+      // Per-request timing — the M5 cost/latency dashboard breadcrumb.
+      logger.info(
+        `[voice] mode=${mode} text_len=${userText.length} resp_len=${responseText.length} ` +
+          `stt=${Math.round(sttMs)}ms hermes=${Math.round(hermesMs)}ms tts=${Math.round(ttsMs)}ms total=${Math.round(totalMs)}ms`,
+      );
+      if (totalMs > latencyBudgetMs) {
+        logger.warn(`[voice] exceeded latency budget ${latencyBudgetMs}ms`, { mode, totalMs });
+      }
+
+      return res.json({
+        success: true,
+        text: userText,
+        response: responseText,
+        audio: audioBuffer.toString("base64"),
+      });
+    } catch (err) {
+      // Local processing errors — never crash the process.
+      if (err instanceof VoiceInputError) {
+        return res.status(400).json({ success: false, error: err.message });
+      }
+      if (err instanceof VoiceConversionError) {
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      logger.error(`[voice] unexpected error: ${detail}`, { mode });
+      return res.status(500).json({ success: false, error: `Internal error: ${detail}` });
+    }
+  });
+
+  return router;
+}
