@@ -187,3 +187,32 @@
 - COMMIT note: D7.3 orchestrator-commit pattern applied (agent exited clean before commit; orchestrator verified tests pass + committed with explicit attribution in commit body).
 
 **Boundary check:** Untouched — apps/server/src/hermes/**, apps/server/src/services/**, apps/server/src/api/**, docs/reviews/**, .opencode/**, .github/**.
+
+## m2-21 — coder (opencode build, deepseek-v4-pro) — 2026-08-05T21:08Z
+
+**Done:** Story #21 (Journal ↔ Voice integration) implemented; +14 net tests, 137/140 total green.
+
+**Branch:** m2/21-journal-voice-integration
+**Commit:** 929af02 (orchestrator-committed per D7.3)
+**Files touched:**
+- ADD apps/server/src/journal/types.ts
+- ADD apps/server/src/journal/reader.ts (~250 LOC: regex extractors, frontmatter skip, 1000-char cap)
+- ADD apps/server/src/journal/index.ts (barrel)
+- ADD tests/journal/reader.test.ts (6 tests: stub-vault, missing file, cap-enforced, last-7-days, today, YYYY-MM-DD)
+- ADD tests/api/voice-journal.test.ts (8 tests: trigger match, non-match no-op, fold into prompt)
+- ADD apps/server/scripts/journal-smoke.ts (bonus smoke script, no real API keys needed)
+- EDIT apps/server/src/routes/voice.ts (deps.journal? seam, trigger patterns, buildJournalPreamble)
+- EDIT apps/server/scripts/api-smoke.ts (instantiate createVaultJournalReader; inject into voice deps)
+- EDIT package.json (+smoke:journal script)
+
+**Acceptance evidence:**
+- vitest run full: 11 test files, 137 passed | 3 skipped (140 total); +14 net vs Wave A (123/3/126)
+- typecheck: 10 pre-existing errors (manager.ts + scripts); unchanged from main, NOT introduced by this wave
+
+**Reviewer verdict:** PENDING (PR open after HANDOFF)
+
+**Open issues:** None blocking.
+- COMMIT note: D7.3 orchestrator-commit pattern applied.
+- SCOPE-NOTE: issue body suggested `hermes.journalSummary(...)` worker tool call; brief (and this impl) instead reads journal file inline + folds into prompt. Why: per-call tool dispatch would re-spawn worker = +1s+ latency, blows the 2.5s budget. Inline file-read is <5ms. Wave C (#22) can build on this without worker contract changes.
+
+**Boundary check:** Untouched — apps/server/src/hermes/**, apps/server/src/session/**, services/**, docs/reviews/**, .opencode/**, .github/**.

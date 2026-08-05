@@ -27,6 +27,7 @@ import { createDeepgramTtsService } from "../../../src/services/tts/deepgram.js"
 import { HermesManager } from "../src/hermes/manager.js";
 import { createSessionStore } from "../src/session/store.js";
 import { DEFAULT_RECALL_DAYS, recallPriorSession } from "../src/session/recall.js";
+import { createVaultJournalReader } from "../src/journal/index.js";
 import { createVoiceRouter } from "../src/routes/voice.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -101,6 +102,8 @@ async function main(): Promise<void> {
       latencyBudgetMs: LATENCY_BUDGET_MS,
       // Story #20: cross-session recall (7-day window, most-recent prior).
       recall: (sid: string) => recallPriorSession(session, sid, { days: recallDays }),
+      // Story #21: vault journal reader (real vault default).
+      journal: createVaultJournalReader(),
     }),
   );
 
