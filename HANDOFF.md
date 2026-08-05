@@ -1,5 +1,33 @@
 # DizyVoiceBot — HANDOFF Log
 
+## Story #13 — coder — 2026-08-05T13:00Z
+
+**Done:** `/health` endpoint (Express route) — subsystem status + rolling p95 latency. Dependency-injected design so the real HermesManager, STT/TTS services, and session store can be wired later without changing this module. Rolling-p95 helper is a standalone fixed-size circular buffer (nearest-rank/ceil method).
+
+**Files touched:**
+- `apps/server/src/metrics/rolling-p95.ts` — RollingP95 class (capacity 100, record/get/size/clear)
+- `apps/server/src/routes/health.ts` — `GET /health` Express route with DI via `createHealthRouter(deps)`
+- `tests/api/health.test.ts` — 19 vitest tests (12 route + 7 RollingP95 unit)
+- `apps/server/scripts/health-smoke.ts` — smoke test validating shape + status
+- `package.json` / `package-lock.json` — added express (^4.22), @types/express (^4.17), `health:smoke` script
+
+**Acceptance evidence:**
+- Typecheck: **my files clean** (pre-existing TTS `.ts` extension errors in `src/services/tts/**`, `tests/services/tts/**`, `apps/server/scripts/tts-smoke.ts` — not introduced here, present since story #9)
+- Tests: **19 passed / 19 total** (all health tests); 47 passed / 2 skipped full suite (existing STT/TTS tests unaffected)
+- Smoke: **PASS** — HTTP 200, status `ok`, 4 subsystems present, latencies non-null, shape validates
+- RollingP95: p95 over 100 samples correct, circular buffer eviction correct, empty → null, single sample identity, clear resets
+
+**Reviewer verdict:** PENDING
+
+**Open issues:** None.
+
+**Boundary check:**
+- `src/services/stt/**` — untouched
+- `src/services/tts/**` — untouched
+- `src/hermes/**` — not in this branch (lives on `m1/hermes`); Hermes manager is wired via DI — the real `HermesManager` will plug in when `m1/hermes` merges
+- `main` branch — untouched
+- Express was added as a new shared runtime dependency (first story to need it; story #11 `/api/voice` also needs it)
+
 ## Story #9 — coder — 2026-08-05T09:54Z
 
 **Done:** TTS service module (Deepgram Aura-2 Thalia EN) — provider-abstracted interface at `src/services/tts/index.ts`, Deepgram implementation via raw `fetch()` against REST endpoint, typed errors, cost instrumentation, smoke test command.
