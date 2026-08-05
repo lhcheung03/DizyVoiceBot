@@ -25,6 +25,7 @@ import express from "express";
 import { createSttService } from "../../../src/services/stt/index.js";
 import { createDeepgramTtsService } from "../../../src/services/tts/deepgram.js";
 import { HermesManager } from "../src/hermes/manager.js";
+import { InMemorySessionStore } from "../src/session/in-memory.js";
 import { createVoiceRouter } from "../src/routes/voice.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -84,6 +85,8 @@ async function main(): Promise<void> {
       hermes: {
         chat: (message: string) => hermes.chat(message, chatParams),
       },
+      // Story #12: in-memory multi-turn state (30 min idle / 24 h max age).
+      session: new InMemorySessionStore(),
       latencyBudgetMs: LATENCY_BUDGET_MS,
     }),
   );
