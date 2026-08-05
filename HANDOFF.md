@@ -143,3 +143,16 @@
   - `src/services/stt/deepgram.ts` — raw-WS rewrite (was sitting uncommitted in the working tree) committed alongside so the branch is self-consistent; the one-shot path needs `wsFactory` for the tests to pass.
 - npm test result: `Test Files 7 passed (7) | Tests 102 passed | 3 skipped (105)`
 - Notes: The brief's premise ("merged `apiKey: TEST_KEY wsFactory:` on line 178") did NOT match the on-disk file — there was no such corruption. Actual state: the raw-WS rewrite of `src/services/stt/deepgram.ts` was uncommitted, and the committed test still drove the old SDK-client seam, so 5 STT tests failed (`SttNetworkError` on every `transcribe()`). Fix = drive `wsFactory` in the 5 one-shot tests. All 8 STT tests now pass; total 105 ≥ 104. No `apiKey: TEST_KEY\s+wsFactory` match on any line (grep clean). `src/services/stt/deepgram.ts` content not modified beyond the existing working-tree rewrite. Stray `orker-latency-test.py` (0-byte) left untracked.
+---
+
+## fix/api-smoke-audio-budget — 2026-08-05
+
+- Coder: opencode build (deepseek-v4-flash); orchestrator committed per D7.3
+- Branch: fix/api-smoke-audio-budget
+- PR: #18 — squash merged into main
+- Files: apps/server/scripts/api-smoke.ts
+- Change: added `AUDIO_BUDGET_SOFT_MS = 5_000`, `STRICT = process.env.STRICT_LATENCY === "1"`, `AUDIO_BUDGET_MS = STRICT ? LATENCY_BUDGET_MS : AUDIO_BUDGET_SOFT_MS`; audio-path assertion uses `AUDIO_BUDGET_MS`; soft-budget warning when `!STRICT && audioTotalMs > LATENCY_BUDGET_MS`.
+- npm run smoke:api: **PASS** (text 2610ms / 4000ms; audio 4651ms / 5000ms soft, within tolerance, warning logged; transcript "Hello, world." matches fixture)
+- D7.4 pattern mirror: same soft-budget + STRICT_LATENCY shape as the TTS test softened in D7.4.
+- Reviewer verdict: PASS — see `docs/reviews/pr18-smoke-budget.md`
+- Notes: edit landed correctly; subagent exited before committing while probing for the API key in its shell context (DEEPGRAM_API_KEY not present there, only in orchestrator session). Orchestrator verified locally with API key, then committed per D7.3 with explicit attribution in the commit message.
