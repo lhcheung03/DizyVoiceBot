@@ -17,10 +17,13 @@
 // Latency budget: < 4s end-to-end (target 2.5s). Per-request timing is
 // logged for the cost/latency dashboards planned in M5.
 
+import { randomUUID } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 
 import type { SttService } from "../../../../src/services/stt/types.js";
 import type { TtsService } from "../../../../src/services/tts/index.js";
+import type { Session } from "../session/types.js";
+import type { SessionStore } from "../session/store.js";
 import {
   VoiceConversionError,
   VoiceInputError,
@@ -31,6 +34,9 @@ import {
 
 /** Default end-to-end latency budget — brief: < 4s, target 2.5s. */
 export const LATENCY_BUDGET_MS = 4_000;
+
+/** Max prior messages folded into each Hermes prompt (oldest→newest). */
+export const MAX_CONTEXT_MESSAGES = 20;
 
 export interface VoiceLogger {
   info(message: string, meta?: Record<string, unknown>): void;
@@ -53,6 +59,30 @@ export interface VoiceRouteDeps {
   convertToWav?: (buf: Buffer, options?: ConvertToWavOptions) => Promise<Buffer>;
   /** Injectable latency budget override for tests. */
   latencyBudgetMs?: number;
+  /** Story #12: optional session store. Absent → one-shot turns (no state). */
+  session?: SessionStore;
+  /** Story #12: injectable clock for deterministic expiry tests. */
+  now?: () => number;
+  /** Story #12: cap on prior messages prepended to each Hermes prompt. */
+  maxContextMessages?: number;
+}
+
+/**
+ * Fold prior conversation into the next Hermes prompt. Hermes' `chat(message)`
+ * takes a single string, so we prepend the recent transcript instead of a
+ * native history object (brief note: fallback is permitted).
+ */
+function buildContextPrompt(
+  messages: Session["messages"],
+  currentText: string,
+  maxContextMessages: number,
+): string {
+  if (messages.length === 0) return currentText;
+  const recent = messages.slice(-maxContextMessages);
+  const transcript = recent
+    .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
+    .join("\n");
+  return `Prior conversation:\n${transcript}\n\nUser: ${currentText}`;
 }
 
 interface VoiceRequestShape {
@@ -83,6 +113,9 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
   const logger = deps.logger ?? silentLogger;
   const sendMessage = toSendMessage(deps.hermes);
   const latencyBudgetMs = deps.latencyBudgetMs ?? LATENCY_BUDGET_MS;
+  const sessions = deps.session;
+  const now = deps.now ?? (() => Date.now());
+  const maxContextMessages = deps.maxContextMessages ?? MAX_CONTEXT_MESSAGES;
 
   router.post("/", async (req: Request, res: Response) => {
     const totalStartedAt = performance.now();
@@ -99,6 +132,15 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
     }
 
     const mode = hasAudio ? "audio" : "text";
+
+    // ---- session state (story #12) -------------------------------------------
+    // Client-provided X-Session-Id, else a fresh UUID echoed back in the
+    // response header so the client can resume context next turn. Expired or
+    // max-age sessions fall through to a fresh buffer via lazy eviction.
+    const headerSessionId = req.header("X-Session-Id")?.trim();
+    const sessionId = headerSessionId && headerSessionId.length > 0 ? headerSessionId : randomUUID();
+    const session: Session =
+      sessions?.get(sessionId) ?? { id: sessionId, messages: [], createdAt: now(), lastActivityAt: now() };
 
     try {
       // ---- input acquisition -------------------------------------------------
@@ -147,7 +189,8 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
       const hermesStartedAt = performance.now();
       let responseText: string;
       try {
-        responseText = await sendMessage(userText);
+        const prompt = buildContextPrompt(session.messages, userText, maxContextMessages);
+        responseText = await sendMessage(prompt);
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         logger.error(`[voice] Hermes failed: ${detail}`, { mode, hermesMs: Math.round(performance.now() - hermesStartedAt) });
@@ -177,6 +220,22 @@ export function createVoiceRouter(deps: VoiceRouteDeps): Router {
       if (totalMs > latencyBudgetMs) {
         logger.warn(`[voice] exceeded latency budget ${latencyBudgetMs}ms`, { mode, totalMs });
       }
+
+      // ---- session write-back (story #12) ---------------------------------------
+      // Persist the completed turn only when a store is wired in. On upstream
+      // failure the turn is NOT appended, so a retry doesn't double the context.
+      if (sessions) {
+        const nowMs = now();
+        session.messages.push(
+          { role: "user", text: userText, timestamp: nowMs },
+          { role: "assistant", text: responseText, timestamp: nowMs },
+        );
+        session.lastActivityAt = nowMs;
+        sessions.set(session.id, session);
+      }
+
+      // Always echo the session id so the client can resume context next turn.
+      res.setHeader("X-Session-Id", session.id);
 
       return res.json({
         success: true,

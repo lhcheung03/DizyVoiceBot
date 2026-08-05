@@ -1,5 +1,33 @@
 # DizyVoiceBot — HANDOFF Log
 
+## Story #12 — coder — 2026-08-05T14:45Z
+
+**Done:** Multi-turn conversation state (in-memory, session-scoped) wired into `POST /api/voice`. Sessions are keyed by a client-provided `X-Session-Id` header; absent one, the server generates a UUID and returns it in the response header so the client can resume context next turn. Prior messages are folded into the Hermes prompt (Hermes' `chat(message)` takes a single string — no native history, so the brief-permitted transcript-prepend fallback is used), and each completed turn is appended back to the session buffer.
+
+**Files touched:**
+- `apps/server/src/session/types.ts` — `Session` / `SessionMessage` types + `SESSION_IDLE_TTL_MS` (30 min) / `SESSION_MAX_AGE_MS` (24 h)
+- `apps/server/src/session/store.ts` — `SessionStore` interface (`get`/`set`/`delete`/`list`)
+- `apps/server/src/session/in-memory.ts` — `InMemorySessionStore` (Map-backed, lazy eviction on get/list + optional periodic sweep, injectable `now` clock, `activeSessions()` for /health, `stop()`)
+- `apps/server/src/routes/voice.ts` — session dep (`session?: SessionStore`, `now?`, `maxContextMessages?`), header read/echo, context prepend, write-back after success
+- `tests/session/in-memory.test.ts` — 8 unit tests (get/set/delete, unknown → undefined, idle-TTL + max-age eviction with mock clock, list/activeSessions, sweep, multi-turn persistence)
+- `tests/api/voice.test.ts` — +7 integration tests (header echo, UUID generation, prior-context prepend, buffer persistence, TTL expiry → fresh session, max-age expiry → fresh session, no-store one-shot fallback)
+- `apps/server/scripts/api-smoke.ts` — real pipeline smoke now wires a live `InMemorySessionStore`
+
+**Acceptance evidence:**
+- Full suite: **85 passed / 3 skipped** (skips are pre-existing gated real-network tests), 6/6 files green, stable across 3 consecutive runs
+- New tests: 8 session unit + 7 voice session integration, all passing
+- Typecheck: **my files introduce ZERO new errors**. Repo-wide typecheck remains red on 11 PRE-EXISTING errors (8 `hermes/manager.ts` + 2 `hermes-smoke.ts` protected-member + 1 `api-smoke.ts` `ChatParams` — all present on `main`/HEAD before this branch, documented in Story #15 open issue 1)
+
+**Reviewer verdict:** PENDING
+
+**Open issues:** None. Session eviction is lazy (get/list) + a 60s unref'd sweep timer; no LRU — per brief, don't over-engineer v1.
+
+**Boundary check:**
+- `src/services/stt/**`, `src/services/tts/**`, `src/hermes/**` — untouched
+- `tests/regression/**` — doesn't exist on this branch
+- `main` branch — untouched; committed on `m1/mt12` only
+- No secrets committed
+
 ## Story #13 — coder — 2026-08-05T13:00Z
 
 **Done:** `/health` endpoint (Express route) — subsystem status + rolling p95 latency. Dependency-injected design so the real HermesManager, STT/TTS services, and session store can be wired later without changing this module. Rolling-p95 helper is a standalone fixed-size circular buffer (nearest-rank/ceil method).

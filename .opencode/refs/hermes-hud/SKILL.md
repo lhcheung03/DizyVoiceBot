@@ -120,6 +120,42 @@ Deepgram Aura-2-Thalia-EN is fast and cloud-hosted. Measured timings:
 
 MeloTTS is deprecated — it had a chronic stdout pipe buffering bug. Deepgram TTS is simpler and faster, so MeloTTS was removed entirely.
 
+## Latency diagnosis — probe the provider directly FIRST (verified 2026-08-05, DizyVoiceBot M1)
+
+**A "slow agent" finding can hide an exhausted upstream API quota.** Do not conclude latency is architectural until you have probed the model provider directly.
+
+Story: Hermes warm-chat measured **37.3s** (and up to 110s in e2e). We initially labeled it "LLM-inference-dominated / edge distance" (D7.4). The real cause was **MiniMax-M3's exhausted Token Plan quota** — every call returned `429 rate_limit_error` ("已达到 Token Plan 用量上限"), and Hermes was hanging on retry/backoff (`api_max_retries: 3`), not on inference.
+
+**The probe that revealed it** (curl the provider endpoint directly, bypassing the agent, same prompt + key):
+
+```bash
+# Through LiteLLM proxy at 127.0.0.1:4000 — response arrives in <2s either way,
+# so elapsed time alone doesn't tell you; READ THE BODY
+curl -s --max-time 120 http://127.0.0.1:4000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LITELLM_API_KEY" \
+  -d '{"model":"MiniMax-M3","messages":[{"role":"user","content":"say pong"}],"max_tokens":200}'
+# → {"error":{"message":"... rate_limit_error ... Token Plan 用量上限 ... 429 ..."}}
+```
+
+**Diagnostic order when a latency finding surfaces (STOP-3 review checklist):**
+1. Curl the model provider directly (bypass the agent) with the same prompt + key — read the **body**, not just the timing
+2. Compare healthy vs failing models through the same proxy (e.g. deepseek-v4-flash = 1.3s healthy vs MiniMax-M3 = 429)
+3. Look for `429` / `rate_limit` / `quota` / credit-exhausted errors in provider responses
+4. Only then conclude architecture vs infra. (This nearly sent us into an architecture redesign that would have fixed nothing.)
+
+**Fix pattern (voice worker model default):** a latency-critical voice worker should **default to a fast inference model, not the global orchestrator model.** DizyVoiceBot's `worker.py::_resolve_model()` returns `deepseek-v4-flash` instead of the config default when the config default is MiniMax-M3 (explicit request + `HERMES_INFERENCE_MODEL` env var still win). Measured after fix:
+
+| Model | Warm chat round-trip |
+|---|---|
+| MiniMax-M3 (quota exhausted) | 37–110s (429 retry hell) |
+| deepseek-v4-flash (cold, first call) | 2.7s |
+| deepseek-v4-flash (warm, cached) | **1.09s** |
+
+Worker spawn → READY stays ~4.8s regardless (Python import + the hardcoded 3s startup sleep) — that's per-worker, not per-turn, so it amortizes.
+
+**Related skill note:** `opencode` skill's wave-dispatch reference has the same "a dying smoke test is usually latency, not code" observation; the DizyVoiceBot stack (Deepgram Nova-3 STT + Aura-2 TTS + persistent Python worker) is the validated successor to this hermes-hud project.
+
 ## Deepgram API Key
 
 Working key stored in `server/.env` as `DEEPGRAM_API_KEY=26493597f58cba662bb49d48248a8a54edbc3f28`. If STT or TTS starts returning 401, the key has likely expired or been rotated — update `server/.env`.

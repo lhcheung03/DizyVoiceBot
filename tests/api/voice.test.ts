@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createVoiceRouter } from "../../apps/server/src/routes/voice.js";
 import type { VoiceLogger } from "../../apps/server/src/routes/voice.js";
+import { InMemorySessionStore } from "../../apps/server/src/session/in-memory.js";
 
 const silentLogger: VoiceLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -62,6 +63,8 @@ interface Stubs {
     chat: ReturnType<typeof vi.fn>;
   };
   convertToWav?: (buf: Buffer) => Promise<Buffer>;
+  session?: InMemorySessionStore;
+  now?: () => number;
 }
 
 function makeApp(stubs: Stubs) {
@@ -75,6 +78,8 @@ function makeApp(stubs: Stubs) {
       hermes: stubs.hermes,
       logger: silentLogger,
       convertToWav: stubs.convertToWav,
+      session: stubs.session,
+      now: stubs.now,
     }),
   );
   return app;
@@ -262,5 +267,128 @@ describe("POST /api/voice", () => {
       .send({ audio: Buffer.from("webm-bytes-not-wav").toString("base64") });
     expect(res.status).toBe(500);
     expect(res.body.success).toBe(false);
+  });
+});
+
+describe("POST /api/voice — multi-turn session state (story #12)", () => {
+  it("echoes a client-provided X-Session-Id back in the response header", async () => {
+    const stubs = defaultStubs();
+    stubs.session = new InMemorySessionStore({ cleanupIntervalMs: 0 });
+    const app = makeApp(stubs);
+
+    const res = await supertest(app)
+      .post("/api/voice")
+      .set("X-Session-Id", "test-1")
+      .send({ text: "hello" });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["x-session-id"]).toBe("test-1");
+  });
+
+  it("generates a UUID session id when no header is sent and returns it", async () => {
+    const stubs = defaultStubs();
+    stubs.session = new InMemorySessionStore({ cleanupIntervalMs: 0 });
+    const app = makeApp(stubs);
+
+    const res = await supertest(app).post("/api/voice").send({ text: "hello" });
+
+    expect(res.status).toBe(200);
+    const id = res.headers["x-session-id"];
+    expect(typeof id).toBe("string");
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+  });
+
+  it("prepends prior context on the second turn (Hermes sees what you said)", async () => {
+    const stubs = defaultStubs();
+    stubs.session = new InMemorySessionStore({ cleanupIntervalMs: 0 });
+    const app = makeApp(stubs);
+
+    await supertest(app)
+      .post("/api/voice")
+      .set("X-Session-Id", "ctx-1")
+      .send({ text: "My secret word is banana" });
+    const res = await supertest(app)
+      .post("/api/voice")
+      .set("X-Session-Id", "ctx-1")
+      .send({ text: "what did I just say?" });
+
+    expect(res.status).toBe(200);
+    const secondPrompt = stubs.hermes.chat.mock.calls[1]?.[0] as string;
+    expect(secondPrompt).toContain("My secret word is banana");
+    expect(secondPrompt).toContain("what did I just say?");
+  });
+
+  it("persists both turns in the session buffer", async () => {
+    const stubs = defaultStubs();
+    const store = new InMemorySessionStore({ cleanupIntervalMs: 0 });
+    stubs.session = store;
+    const app = makeApp(stubs);
+
+    await supertest(app).post("/api/voice").set("X-Session-Id", "persist-1").send({ text: "turn one" });
+    await supertest(app).post("/api/voice").set("X-Session-Id", "persist-1").send({ text: "turn two" });
+
+    const session = store.get("persist-1");
+    expect(session?.messages.map((m) => m.text)).toEqual([
+      "turn one",
+      "Hello, human. How can I help?",
+      "turn two",
+      "Hello, human. How can I help?",
+    ]);
+    expect(session?.messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+  });
+
+  it("starts a fresh session after the idle TTL expires", async () => {
+    let clock = 100_000;
+    const now = () => clock;
+    const stubs = defaultStubs();
+    stubs.session = new InMemorySessionStore({
+      cleanupIntervalMs: 0,
+      idleTtlMs: 1_000,
+      maxAgeMs: 60_000,
+      now,
+    });
+    stubs.now = now;
+    const app = makeApp(stubs);
+
+    await supertest(app).post("/api/voice").set("X-Session-Id", "ttl-1").send({ text: "first turn" });
+    clock += 2_000; // idle past TTL
+    await supertest(app).post("/api/voice").set("X-Session-Id", "ttl-1").send({ text: "second turn" });
+
+    const secondPrompt = stubs.hermes.chat.mock.calls[1]?.[0] as string;
+    expect(secondPrompt).not.toContain("first turn");
+    expect(secondPrompt).toBe("second turn");
+  });
+
+  it("starts a fresh session once max age is exceeded", async () => {
+    let clock = 100_000;
+    const now = () => clock;
+    const stubs = defaultStubs();
+    stubs.session = new InMemorySessionStore({
+      cleanupIntervalMs: 0,
+      idleTtlMs: 60_000,
+      maxAgeMs: 1_000,
+      now,
+    });
+    stubs.now = now;
+    const app = makeApp(stubs);
+
+    await supertest(app).post("/api/voice").set("X-Session-Id", "age-1").send({ text: "old turn" });
+    clock += 2_000; // past maxAge but within idle
+    await supertest(app).post("/api/voice").set("X-Session-Id", "age-1").send({ text: "new turn" });
+
+    const secondPrompt = stubs.hermes.chat.mock.calls[1]?.[0] as string;
+    expect(secondPrompt).not.toContain("old turn");
+    expect(secondPrompt).toBe("new turn");
+  });
+
+  it("no session store → header still echoed, hermes called with bare text (one-shot)", async () => {
+    const stubs = defaultStubs();
+    const app = makeApp(stubs);
+
+    const res = await supertest(app).post("/api/voice").send({ text: "solo" });
+
+    expect(res.status).toBe(200);
+    expect(typeof res.headers["x-session-id"]).toBe("string");
+    expect(stubs.hermes.chat).toHaveBeenCalledWith("solo");
   });
 });
