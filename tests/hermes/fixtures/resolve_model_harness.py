@@ -11,9 +11,12 @@ Environment knobs (read by the harness, not by worker.py):
   DIZY_TEST_EXPLICIT    — the ``requested`` argument passed to ``_resolve_model``
   DIZY_TEST_HERMES_MODEL — if set, stub ``hermes_cli.config.load_config`` to
                            return ``{"model": {"default": <value>}}``; if unset,
-                           the lazy ``hermes_cli.config`` import fails and the
-                           function falls through to its hardcoded default.
-  HERMES_INFERENCE_MODEL — the real env override under test (read by worker.py).
+                           no ``hermes_cli.config`` stub is installed (worker.py
+                           no longer consults config — D8.9.8).
+  DIZY_VOICE_MODEL      — the voice worker's own env override under test (read
+                           by worker.py).
+  HERMES_INFERENCE_MODEL — parent-Hermes-session env; must be IGNORED by
+                           worker.py (D8.9.8 env-isolation regression).
 
 Usage: python3 resolve_model_harness.py <path/to/worker.py>
 Prints the resolved model name on stdout.

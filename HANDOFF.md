@@ -298,3 +298,26 @@
 **Reviewer verdict:** PENDING (PR open after HANDOFF) → expected verdict doc: docs/reviews/pr29-stop3-fixes.md (follow-up round)
 
 **Open issues:** Carried M5 typecheck debt unchanged (pre-existing). Bug 3 resolved by this pin; the deepseek-v4-flash prefix/key bugs are upstream operator/agent issues, tracked separately per brief.
+
+## m2-24f — coder (opencode, deepseek-v4-flash) — 2026-08-06
+
+**Done:** Voice-worker env isolation (issue D8.9.8). `worker.py::_resolve_model()` no longer reads `HERMES_INFERENCE_MODEL` — the parent Hermes-session env leak that was overriding the pinned voice default with `deepseek/deepseek-v4-flash` (proxy 400 → CLI fallback → 30s timeout → empty reply). New resolution chain: explicit `params.model` → `DIZY_VOICE_MODEL` env → hardcoded `mimo-v2.5-pro`. Config default is no longer consulted either (the voice worker is a separate inference consumer: only explicit params, its own env var, or its own default — per brief rule of thumb).
+
+**Branch:** m2/24-env-isolation
+**Commit:** (orchestrator-committed per D7.3 — agent exits before committing)
+
+**Files touched:**
+- EDIT apps/server/src/hermes/worker.py (`_resolve_model`: drop `HERMES_INFERENCE_MODEL` + config-default paths; add `DIZY_VOICE_MODEL`; docstring update)
+- EDIT tests/hermes/worker-model.test.ts (5 → 8 tests: leak-regression, DIZY_VOICE_MODEL wins over default, explicit wins over DIZY_VOICE_MODEL, config no longer consulted)
+- EDIT tests/hermes/fixtures/resolve_model_harness.py (docstring only — env-knob list now documents DIZY_VOICE_MODEL / HERMES_INFERENCE_MODEL-ignored)
+- EDIT HANDOFF.md (this section)
+
+**Acceptance evidence:**
+- npm test full: **18 test files, 192 passed | 3 skipped (195 total)**; baseline was 189/3/192 → **+3 net (8 vs 5 worker-model tests), 0 regressions**
+- worker-model.test.ts: 8/8 — default→mimo-v2.5-pro; explicit wins; HERMES_INFERENCE_MODEL=deepseek/deepseek-v4-flash → mimo-v2.5-pro (leak regression); DIZY_VOICE_MODEL wins; DIZY_VOICE_MODEL=mimo-v2.5-pro → mimo-v2.5-pro; explicit wins over DIZY_VOICE_MODEL; config default (minimax or not) ignored → hardcoded default
+- typecheck: **11 pre-existing errors, same sites as baseline (manager.ts + scripts)** — **0 new typecheck errors** (none in changed files)
+- No new deps; package.json untouched
+
+**Reviewer verdict:** PENDING (PR open after HANDOFF)
+
+**Open issues:** None. Carried M5 typecheck debt unchanged (pre-existing). Note: env override is at the worker process level — `manager.ts`/`fallback.ts` are untouched, so the model value passed to the worker still flows through `params.model` only; `DIZY_VOICE_MODEL` is the operator-set knob for the voice pipeline (documented for orchestrator to surface in docs/README if desired).

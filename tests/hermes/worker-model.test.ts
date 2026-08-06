@@ -1,8 +1,9 @@
 // tests/hermes/worker-model.test.ts
 //
 // Unit tests for apps/server/src/hermes/worker.py::_resolve_model() — the
-// voice worker's model-resolution chain (explicit -> env -> config default ->
-// hardcoded default).
+// voice worker's model-resolution chain (explicit -> DIZY_VOICE_MODEL env ->
+// hardcoded default). HERMES_INFERENCE_MODEL (parent Hermes-session env) is
+// deliberately ignored — the env-inheritance leak fixed in D8.9.8.
 //
 // worker.py cannot be imported by vitest (module-level signal handlers, a 3s
 // sleep and a blocking stdin JSON-RPC loop), so each case runs the function in
@@ -25,14 +26,17 @@ const PYTHON = process.env.HERMES_TEST_PYTHON ?? 'python3';
 
 interface ResolveCase {
   explicit?: string;
-  envModel?: string;
+  voiceModel?: string;
+  hermesEnvModel?: string;
   configDefault?: string;
 }
 
 function resolveModel(c: ResolveCase = {}): string {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  if (c.envModel === undefined) delete env.HERMES_INFERENCE_MODEL;
-  else env.HERMES_INFERENCE_MODEL = c.envModel;
+  if (c.voiceModel === undefined) delete env.DIZY_VOICE_MODEL;
+  else env.DIZY_VOICE_MODEL = c.voiceModel;
+  if (c.hermesEnvModel === undefined) delete env.HERMES_INFERENCE_MODEL;
+  else env.HERMES_INFERENCE_MODEL = c.hermesEnvModel;
   if (c.configDefault === undefined) delete env.DIZY_TEST_HERMES_MODEL;
   else env.DIZY_TEST_HERMES_MODEL = c.configDefault;
   if (c.explicit === undefined) delete env.DIZY_TEST_EXPLICIT;
@@ -42,7 +46,7 @@ function resolveModel(c: ResolveCase = {}): string {
 }
 
 describe('worker.py _resolve_model() (voice worker model pin)', () => {
-  it('defaults to mimo-v2.5-pro when no explicit/env/config default is set', () => {
+  it('defaults to mimo-v2.5-pro when no explicit/env override is set', () => {
     expect(resolveModel()).toBe('mimo-v2.5-pro');
   });
 
@@ -50,15 +54,27 @@ describe('worker.py _resolve_model() (voice worker model pin)', () => {
     expect(resolveModel({ explicit: 'deepseek-v4-flash' })).toBe('deepseek-v4-flash');
   });
 
-  it('HERMES_INFERENCE_MODEL env var overrides the default', () => {
-    expect(resolveModel({ envModel: 'hermes-fast-model' })).toBe('hermes-fast-model');
+  it('HERMES_INFERENCE_MODEL is IGNORED (parent-Hermes env leak, D8.9.8)', () => {
+    expect(resolveModel({ hermesEnvModel: 'deepseek/deepseek-v4-flash' })).toBe('mimo-v2.5-pro');
   });
 
-  it('non-minimax config default still wins over the hardcoded default', () => {
-    expect(resolveModel({ configDefault: 'config-fast-model' })).toBe('config-fast-model');
+  it('DIZY_VOICE_MODEL env var wins over the hardcoded default', () => {
+    expect(resolveModel({ voiceModel: 'some-other-model' })).toBe('some-other-model');
   });
 
-  it('minimax config default falls through to mimo-v2.5-pro (429-prone avoided)', () => {
+  it('DIZY_VOICE_MODEL set to the pin still resolves to mimo-v2.5-pro', () => {
+    expect(resolveModel({ voiceModel: 'mimo-v2.5-pro' })).toBe('mimo-v2.5-pro');
+  });
+
+  it('explicit model wins over DIZY_VOICE_MODEL', () => {
+    expect(resolveModel({ voiceModel: 'some-other-model', explicit: 'deepseek-v4-flash' })).toBe('deepseek-v4-flash');
+  });
+
+  it('config default is no longer consulted; hardcoded default wins over config', () => {
+    expect(resolveModel({ configDefault: 'config-fast-model' })).toBe('mimo-v2.5-pro');
+  });
+
+  it('minimax config default is ignored too (voice worker = its own consumer)', () => {
     expect(resolveModel({ configDefault: 'minimax-m3' })).toBe('mimo-v2.5-pro');
   });
 });

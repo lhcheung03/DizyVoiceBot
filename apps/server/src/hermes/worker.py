@@ -48,7 +48,13 @@ _write_lock = threading.Lock()
 
 
 def _resolve_model(requested: str | None) -> str:
-    """Resolve the effective model: explicit request -> env var -> config default.
+    """Resolve the effective model: explicit request -> DIZY_VOICE_MODEL -> default.
+
+    The voice worker is a separate inference consumer. It must NOT inherit the
+    parent Hermes session's model, so ``HERMES_INFERENCE_MODEL`` is deliberately
+    IGNORED (env-inheritance leak, D8.9.8): only an explicit ``params.model``,
+    the voice worker's own ``DIZY_VOICE_MODEL`` env var, or the hardcoded voice
+    default is honored.
 
     DizyVoiceBot is latency-critical (voice pipeline), so the voice worker
     defaults to mimo-v2.5-pro (fast, and routes through the credential pool
@@ -62,23 +68,10 @@ def _resolve_model(requested: str | None) -> str:
     explicit = (requested or "").strip()
     if explicit:
         return explicit
-    env_model = os.environ.get("HERMES_INFERENCE_MODEL", "").strip()
-    if env_model:
-        return env_model
-    try:
-        from hermes_cli.config import load_config
-
-        model_cfg = load_config().get("model") or {}
-        if isinstance(model_cfg, str):
-            return model_cfg
-        default = model_cfg.get("default") or model_cfg.get("model") or ""
-        # Voice worker default: prefer fast model. Config default only if it's
-        # already a fast/inference model (not the 429-prone MiniMax-M3).
-        if default and "minimax" not in default.lower():
-            return default
-        return "mimo-v2.5-pro"
-    except Exception:
-        return "mimo-v2.5-pro"
+    voice_model = os.environ.get("DIZY_VOICE_MODEL", "").strip()
+    if voice_model:
+        return voice_model
+    return "mimo-v2.5-pro"
 
 
 def _get_agent(provider: str | None = None, model: str | None = None) -> Any:
