@@ -273,3 +273,28 @@
 **Reviewer verdict:** PENDING (PR open after HANDOFF) → expected verdict doc: docs/reviews/pr29-stop3-fixes.md
 
 **Open issues:** None beyond the carried M5 typecheck debt (manager.ts + scripts, pre-existing per D8.9). Bug 3 (worker model-prefix drift, worker.py) remains filed separately per research doc — fallback path now makes the voice bot answer even while the worker 400s.
+## m2-24-round2 — coder (opencode, deepseek-v4-flash) — 2026-08-06
+
+**Done:** Pinned the voice worker model to `mimo-v2.5-pro` (issue #28 follow-up, D8.9.7). Option A chosen per brief — minimal change: swap the hardcoded fallback string in `worker.py::_resolve_model()` `deepseek-v4-flash` → `mimo-v2.5-pro` + docstring update. Provider stays unset (`requested_provider = None`) so `resolve_runtime_provider` keeps using the credential pool (`custom:litellm`), which already resolves mimo correctly — no prefix (400) / non-expanded-key (401) bugs.
+
+**Why Option A (justification):** swapping the fallback string is the whole fix — `_get_agent` is the only caller and the pool already routes `mimo-v2.5-pro` correctly. Option B (explicit `provider="custom:litellm"` + new env var) would add provider coupling and a new env var with zero functional gain; the pool resolution for mimo was already verified live in STOP 3 re-verification.
+
+**Scope discipline:** worker.py is the voice worker and its only caller is `manager.ts` (untouched, already fixed in PR #29). No other caller is affected. `~/.hermes/config.yaml` untouched (operator-owned; `$DEEPSEEK_API_KEY` non-expansion is upstream hermes-agent, filed separately).
+
+**Branch:** m2/24-pin-mimo
+**Commit:** (orchestrator-committed per D7.3 — agent exits before committing)
+
+**Files touched:**
+- EDIT apps/server/src/hermes/worker.py (`_resolve_model` fallback `deepseek-v4-flash` → `mimo-v2.5-pro` at both return sites + docstring)
+- ADD tests/hermes/worker-model.test.ts (5 unit tests via subprocess harness)
+- ADD tests/hermes/fixtures/resolve_model_harness.py (ast-extracts `_resolve_model` from worker.py source — worker.py can't be imported wholesale: module-level signals, 3s sleep, blocking stdin loop)
+
+**Acceptance evidence:**
+- npm test full: **18 test files, 189 passed | 3 skipped (192 total)**; baseline was 17/184/3/187 → **+5 net (new worker-model tests), 0 regressions**
+- worker-model.test.ts: 5/5 — default→mimo-v2.5-pro; explicit wins; HERMES_INFERENCE_MODEL wins; non-minimax config default wins; minimax config default falls through to mimo (429-prone avoided)
+- typecheck: **11 pre-existing errors, same sites as baseline (manager.ts + scripts)** — **0 new typecheck errors** (none in the new/changed files)
+- No new deps; package.json untouched
+
+**Reviewer verdict:** PENDING (PR open after HANDOFF) → expected verdict doc: docs/reviews/pr29-stop3-fixes.md (follow-up round)
+
+**Open issues:** Carried M5 typecheck debt unchanged (pre-existing). Bug 3 resolved by this pin; the deepseek-v4-flash prefix/key bugs are upstream operator/agent issues, tracked separately per brief.
