@@ -51,9 +51,13 @@ def _resolve_model(requested: str | None) -> str:
     """Resolve the effective model: explicit request -> env var -> config default.
 
     DizyVoiceBot is latency-critical (voice pipeline), so the voice worker
-    defaults to a fast inference model (deepseek-v4-flash) rather than the
-    global config's MiniMax-M3. The global MiniMax-M3 is fine for the
-    orchestrator session but 10-40x slower for voice chat turns.
+    defaults to mimo-v2.5-pro (fast, and routes through the credential pool
+    without prefix/key bugs) rather than the global config's MiniMax-M3
+    (orchestrator-only, 10-40x slower for voice chat turns). deepseek-v4-flash
+    is NOT the fallback: the proxy rejects its prefixed form with 400, and the
+    literal non-expanded ``$DEEPSEEK_API_KEY`` in ``~/.hermes/config.yaml``
+    401s direct provider calls — so the voice worker is pinned to mimo-v2.5-pro
+    (D8.9.7).
     """
     explicit = (requested or "").strip()
     if explicit:
@@ -72,9 +76,9 @@ def _resolve_model(requested: str | None) -> str:
         # already a fast/inference model (not the 429-prone MiniMax-M3).
         if default and "minimax" not in default.lower():
             return default
-        return "deepseek-v4-flash"
+        return "mimo-v2.5-pro"
     except Exception:
-        return "deepseek-v4-flash"
+        return "mimo-v2.5-pro"
 
 
 def _get_agent(provider: str | None = None, model: str | None = None) -> Any:
